@@ -1,0 +1,9 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.log
+.idea/
+.DS_Store
+dist/
+docs/shots/

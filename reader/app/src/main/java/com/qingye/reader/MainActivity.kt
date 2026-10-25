@@ -1,0 +1,157 @@
+package com.qingye.reader
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.qingye.reader.data.AppPrefs
+import com.qingye.reader.data.LibraryStore
+import com.qingye.reader.data.SettingsStore
+import com.qingye.reader.ui.C
+import com.qingye.reader.ui.Divider
+import com.qingye.reader.ui.LocalLibrary
+import com.qingye.reader.ui.LocalPrefs
+import com.qingye.reader.ui.LocalSettings
+import com.qingye.reader.ui.QingYueTheme
+import com.qingye.reader.ui.SystemBars
+import com.qingye.reader.ui.screens.ProfileScreen
+import com.qingye.reader.ui.screens.ReaderScreen
+import com.qingye.reader.ui.screens.ReadingSettingsScreen
+import com.qingye.reader.ui.screens.ShelfScreen
+import com.qingye.reader.ui.screens.StatsScreen
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val app = application as ReaderApp
+        val library: LibraryStore = app.library
+        val settings: SettingsStore = app.settings
+        val prefs: AppPrefs = app.prefs
+        setContent {
+            QingYueTheme {
+                CompositionLocalProvider(
+                    LocalLibrary provides library,
+                    LocalSettings provides settings,
+                    LocalPrefs provides prefs
+                ) {
+                    AppRoot()
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        (application as ReaderApp).library.flush()
+    }
+}
+
+private data class Tab(val route: String, val label: String, val icon: ImageVector, val activeIcon: ImageVector)
+
+private val tabs = listOf(
+    Tab("shelf", "书架", Icons.Outlined.MenuBook, Icons.Filled.MenuBook),
+    Tab("stats", "统计", Icons.Outlined.BarChart, Icons.Filled.BarChart),
+    Tab("profile", "我的", Icons.Outlined.PersonOutline, Icons.Filled.Person)
+)
+
+@Composable
+private fun AppRoot() {
+    val nav = rememberNavController()
+    val backStack by nav.currentBackStackEntryAsState()
+    val route = backStack?.destination?.route
+    val showBar = route == "shelf" || route == "stats" || route == "profile"
+    val isReader = route?.startsWith("reader") == true
+    SystemBars(
+        lightStatus = !isReader,
+        statusColor = if (isReader) androidx.compose.ui.graphics.Color.Black else C.Bg,
+        lightNav = !isReader,
+        navColor = if (isReader) androidx.compose.ui.graphics.Color.Black else C.Bg
+    )
+    Column(Modifier.fillMaxSize().background(C.Bg)) {
+        Box(Modifier.weight(1f)) {
+            NavHost(navController = nav, startDestination = "shelf") {
+                composable("shelf") { ShelfScreen(nav) }
+                composable("stats") { StatsScreen(nav) }
+                composable("profile") { ProfileScreen(nav) }
+                composable("settings") { ReadingSettingsScreen(nav) }
+                composable(
+                    "reader/{bookId}",
+                    arguments = listOf(navArgument("bookId") { type = NavType.StringType })
+                ) { entry ->
+                    ReaderScreen(nav, entry.arguments?.getString("bookId").orEmpty())
+                }
+            }
+        }
+        if (showBar) {
+            Divider()
+            Row(
+                Modifier.fillMaxWidth().height(62.dp).background(C.Card),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEach { tab ->
+                    val active = route == tab.route
+                    Column(
+                        Modifier.weight(1f).clickable {
+                            nav.navigate(tab.route) {
+                                popUpTo("shelf") { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            if (active) tab.activeIcon else tab.icon,
+                            null,
+                            modifier = Modifier.size(23.dp),
+                            tint = if (active) C.Brand else C.Ink3
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            tab.label,
+                            fontSize = 10.5.sp,
+                            color = if (active) C.Brand else C.Ink2,
+                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
