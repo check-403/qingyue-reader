@@ -197,6 +197,7 @@ class ReaderView(context: Context) : View(context) {
             settings.marginTop != newSettings.marginTop ||
             settings.marginBottom != newSettings.marginBottom ||
             settings.indent != newSettings.indent ||
+            settings.showHeader != newSettings.showHeader ||
             settings.showFooter != newSettings.showFooter ||
             theme.text != newTheme.text ||
             theme.bg != newTheme.bg ||
@@ -206,6 +207,8 @@ class ReaderView(context: Context) : View(context) {
         scrollMode = newSettings.direction == "vertical"
         if (needRebuild || oldSettings.direction != newSettings.direction) {
             val offset = currentCharOffset()
+            // 边距与信息区开关会改变内容区尺寸，必须重算，否则改完边距版面不动
+            computeContentRect()
             buildChapter(preserveOffset = offset)
             if (scrollMode) {
                 scrollY = lineTopForOffset(offset).toFloat().coerceIn(0f, maxScroll.toFloat())
@@ -513,7 +516,7 @@ class ReaderView(context: Context) : View(context) {
 
     private fun computeContentRect() {
         val margin = settings.marginHorizontal * density
-        val topReserve = if (settings.showFooter) 64f * density + settings.marginTop * density else settings.marginTop * density
+        val topReserve = if (settings.showHeader) 64f * density + settings.marginTop * density else settings.marginTop * density
         val bottomReserve = if (settings.showFooter) 24f * density + settings.marginBottom * density else settings.marginBottom * density
         contentRect.set(
             margin,
@@ -532,7 +535,7 @@ class ReaderView(context: Context) : View(context) {
             return
         }
         drawContent(canvas, 0f, 0f)
-        if (!menuVisible && settings.showFooter) drawFooter(canvas)
+        if (!menuVisible && (settings.showHeader || settings.showFooter)) drawFooter(canvas)
         if (selectionActive) drawSelection(canvas)
     }
 
@@ -667,15 +670,18 @@ class ReaderView(context: Context) : View(context) {
     }
 
     private fun drawFooter(canvas: Canvas) {
-        // 页眉跟着「正在渲染的 layout」走，而不是只看 chapterIndex：
-        // 跨章、预渲染或布局尚未切换时，两者可能短暂不一致，导致页眉滞后一章。
-        val title = chapterLayout?.chapter?.title?.takeIf { it.isNotBlank() } ?: currentChapterTitle()
         footerPaint.color = theme.text
         footerPaint.alpha = 150
-        val topBaseline = contentRect.top - 6f * density
-        // 章节首页也保留页眉：iReader 是「页眉章节名 + 正文居中大标题」并存
-        val ellipsized = TextUtils.ellipsize(title, footerPaint, width - 2 * contentRect.left, TextUtils.TruncateAt.END)
-        canvas.drawText(ellipsized, 0, ellipsized.length, contentRect.left, topBaseline, footerPaint)
+        if (settings.showHeader) {
+            // 页眉跟着「正在渲染的 layout」走，而不是只看 chapterIndex：
+            // 跨章、预渲染或布局尚未切换时，两者可能短暂不一致，导致页眉滞后一章。
+            // 章节首页也保留页眉：iReader 是「页眉章节名 + 正文居中大标题」并存。
+            val title = chapterLayout?.chapter?.title?.takeIf { it.isNotBlank() } ?: currentChapterTitle()
+            val topBaseline = contentRect.top - 6f * density
+            val ellipsized = TextUtils.ellipsize(title, footerPaint, width - 2 * contentRect.left, TextUtils.TruncateAt.END)
+            canvas.drawText(ellipsized, 0, ellipsized.length, contentRect.left, topBaseline, footerPaint)
+        }
+        if (!settings.showFooter) return
 
         val bottomBaseline = height - 10f * density
         val pct = if (settings.progressMode == "chapter") chapterPercent() else currentPercent()

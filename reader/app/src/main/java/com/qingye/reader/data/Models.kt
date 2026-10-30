@@ -110,6 +110,7 @@ data class ReaderSettings(
     val marginTop: Float = 10f,
     val marginBottom: Float = 6f,
     val indent: Boolean = true,
+    val showHeader: Boolean = true,
     val showFooter: Boolean = true,
     val progressMode: String = "book",
     val keepScreenOn: Boolean = true,
