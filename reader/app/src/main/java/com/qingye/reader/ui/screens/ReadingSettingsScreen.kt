@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,7 +41,7 @@ fun ReadingSettingsScreen(nav: NavController) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(Modifier.size(40.dp).clickable { nav.popBackStack() }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.ArrowBack, "返回", tint = C.Ink)
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", tint = C.Ink)
             }
             Spacer(Modifier.size(4.dp))
             Text("阅读设置", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = C.Ink)

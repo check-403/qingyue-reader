@@ -96,7 +96,7 @@ object EpubParser {
             }
 
             val parts = ArrayList<Pair<String, String>>()
-            ordered.forEachIndexed { idx, item ->
+            ordered.forEachIndexed { _, item ->
                 if (!(item.mediaType.contains("html") || item.href.endsWith(".xhtml", true) || item.href.endsWith(".html", true))) return@forEachIndexed
                 val raw = readZipText(zip, item.href) ?: return@forEachIndexed
                 var chapterTitle = tocMap[item.href] ?: headingText(raw) ?: "第 ${parts.size + 1} 章"

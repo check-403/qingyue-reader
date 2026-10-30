@@ -42,10 +42,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -413,11 +413,12 @@ fun ReaderSearchDialog(
                         leadingIcon = { Icon(Icons.Outlined.Search, null, tint = C.Ink3, modifier = Modifier.size(18.dp)) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         shape = RoundedCornerShape(50),
-                        colors = TextFieldDefaults.outlinedTextFieldColors(
+                        colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = C.Brand,
                             unfocusedBorderColor = C.Line,
                             cursorColor = C.Brand,
-                            containerColor = C.Card
+                            focusedContainerColor = C.Card,
+                            unfocusedContainerColor = C.Card
                         )
                     )
                 }
@@ -671,7 +672,7 @@ fun NoteDialog(
                     onValueChange = onValueChange,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
                     placeholder = { Text("写点什么…", color = C.Ink3, fontSize = 13.sp) },
-                    colors = TextFieldDefaults.outlinedTextFieldColors(
+                    colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = C.Brand,
                         unfocusedBorderColor = C.Line,
                         cursorColor = C.Brand

@@ -88,7 +88,7 @@ class ReaderView(context: Context) : View(context) {
     private var totalChars = 1
 
     private val density = resources.displayMetrics.density
-    private val scaledDensity = resources.displayMetrics.scaledDensity
+    private val scaledDensity: Float get() = density * resources.configuration.fontScale
     private val handler = Handler(Looper.getMainLooper())
     private val scroller = Scroller(context)
     private val velocityTracker = VelocityTracker.obtain()
@@ -379,7 +379,7 @@ class ReaderView(context: Context) : View(context) {
         val w = contentRect.width().toInt()
         val h = pageHeight
         if (w <= 0 || h <= 0) return
-        val built = ChapterLayout.build(chapter, body, w, h, settings, theme, density, scaledDensity)
+        val built = ChapterLayout.build(chapter, body, w, h, settings, theme, scaledDensity)
         chapterLayout = built
         pageIndex = built.pageIndexForOffset(preserveOffset)
         maxScroll = (built.layout.height - h).coerceAtLeast(0)
@@ -576,7 +576,7 @@ class ReaderView(context: Context) : View(context) {
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
             canvas.drawPath(path, p)
         }
-        for ((i, hit) in searchHits.withIndex()) {
+        for (hit in searchHits) {
             if (hit.chapterIndex != chapterIndex) continue
             val s = layout.layoutOffset(hit.start)
             val e = layout.layoutOffset(hit.end)
@@ -754,7 +754,6 @@ class ReaderView(context: Context) : View(context) {
         val text = layout.body.substring(selStart, selEnd).trim()
         if (text.isBlank()) return null
         val s = layout.layoutOffset(selStart)
-        val e = layout.layoutOffset(selEnd)
         val line = layout.layout.getLineForOffset(s)
         val x = contentRect.left + layout.layout.getPrimaryHorizontal(s)
         val top = contentRect.top - currentPageTop() + layout.layout.getLineTop(line)
@@ -876,7 +875,6 @@ class ReaderView(context: Context) : View(context) {
                 handler.removeCallbacks(longPress)
                 velocityTracker.addMovement(event)
                 val dx = event.x - downX
-                val dy = event.y - downY
                 val dt = SystemClock.uptimeMillis() - downAt
                 val wasDragging = dragging
                 dragging = false

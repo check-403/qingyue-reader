@@ -29,14 +29,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Toc
 import androidx.compose.material.icons.outlined.Brightness6
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Toc
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,7 +53,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -146,7 +145,6 @@ private fun ReaderLoader(nav: NavController, book: Book) {
     val library = LocalLibrary.current
     val theme = Themes.resolve(LocalSettings.current.settings)
     val initialChapter = remember(book.id) { book.progressChapter }
-    val initialPercent = remember(book.id) { book.percent }
     var content by remember(book.id) { mutableStateOf<ReaderContent?>(null) }
     LaunchedEffect(book.id) {
         content = withContext(Dispatchers.IO) {
@@ -179,7 +177,7 @@ private fun ReaderLoader(nav: NavController, book: Book) {
         }
         return
     }
-    ReaderBody(nav, book, c, initialChapter, initialPercent)
+    ReaderBody(nav, book, c, initialChapter)
 }
 
 @Composable
@@ -187,8 +185,7 @@ private fun ReaderBody(
     nav: NavController,
     book: Book,
     content: ReaderContent,
-    initialChapter: Int,
-    initialPercent: Float
+    initialChapter: Int
 ) {
     val context = LocalContext.current
     val library = LocalLibrary.current
@@ -196,7 +193,6 @@ private fun ReaderBody(
     val prefs = LocalPrefs.current
     val settings = settingsStore.settings
     val theme = Themes.resolve(settings)
-    val scope = rememberCoroutineScope()
     val chapterPrefixes = remember(content.chapters) {
         val arr = IntArray(content.chapters.size)
         var sum = 0
@@ -260,7 +256,6 @@ private fun ReaderBody(
     val bookmarks = library.bookmarksFor(book.id)
     val currentHighlight = library.bookById(book.id) ?: book
     val latestProgress by rememberUpdatedState(progress)
-    val latestBookId = book.id
 
     val tts = remember { ReaderTts(context.applicationContext) }
     var ttsChapter by remember { mutableIntStateOf(progress.chapter) }
@@ -305,7 +300,6 @@ private fun ReaderBody(
     val highlightsState by rememberUpdatedState(highlights)
     val bookmarksState by rememberUpdatedState(bookmarks)
     val searchHitsState by rememberUpdatedState(searchHits)
-    val activeHit = searchHits.getOrNull(activeSearchIndex)
 
     val config = LocalConfiguration.current
     val screenWidthPx = with(LocalDensity.current) { config.screenWidthDp.dp.toPx() }
@@ -422,7 +416,6 @@ private fun ReaderBody(
             theme = theme,
             settings = settings,
             panel = panel,
-            progress = progress,
             sliderValue = sliderValue,
             autoReading = autoReading,
             tts = tts,
@@ -456,7 +449,6 @@ private fun ReaderBody(
                 showMoreSettings = true
                 panel = ReaderPanel.NONE
             },
-            onSpeak = { startTtsFromHere() },
             onTtsPlayPause = {
                 when {
                     tts.error != null -> Toast.makeText(context, "系统未安装可用的中文语音，请在系统设置中安装语音包", Toast.LENGTH_LONG).show()
@@ -876,7 +868,7 @@ private fun TopBar(theme: ReaderTheme, onBack: () -> Unit, onMore: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = onBack) {
-            Icon(Icons.Outlined.ArrowBack, "返回", tint = Color(theme.text), modifier = Modifier.size(22.dp))
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", tint = Color(theme.text), modifier = Modifier.size(22.dp))
         }
         Spacer(Modifier.weight(1f))
         IconButton(onClick = onMore) {
@@ -890,7 +882,6 @@ private fun BottomChrome(
     theme: ReaderTheme,
     settings: ReaderSettings,
     panel: ReaderPanel,
-    progress: ReaderProgress,
     sliderValue: Float,
     autoReading: Boolean,
     tts: ReaderTts,
@@ -906,7 +897,6 @@ private fun BottomChrome(
     onAutoStart: () -> Unit,
     onAutoStop: () -> Unit,
     onMoreSettings: () -> Unit,
-    onSpeak: () -> Unit,
     onTtsPlayPause: () -> Unit,
     onTtsStop: () -> Unit
 ) {
@@ -975,7 +965,7 @@ private fun BottomChrome(
             }
         }
         Row(Modifier.fillMaxWidth().height(58.dp), verticalAlignment = Alignment.CenterVertically) {
-            ReaderNavItem(theme, Icons.Outlined.Toc, "目录", false, Modifier.weight(1f), onToc)
+            ReaderNavItem(theme, Icons.AutoMirrored.Outlined.Toc, "目录", false, Modifier.weight(1f), onToc)
             ReaderNavItem(theme, Icons.Outlined.Brightness6, "亮度", panel == ReaderPanel.BRIGHTNESS, Modifier.weight(1f)) {
                 onPanel(if (panel == ReaderPanel.BRIGHTNESS) ReaderPanel.NONE else ReaderPanel.BRIGHTNESS)
             }

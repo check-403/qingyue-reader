@@ -33,23 +33,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.Sort
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Sort
-import androidx.compose.material.icons.outlined.ViewList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
@@ -63,10 +63,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -101,7 +101,6 @@ import com.qingye.reader.data.formatDuration
 import com.qingye.reader.ui.C
 import com.qingye.reader.ui.LocalLibrary
 import com.qingye.reader.ui.LocalPrefs
-import com.qingye.reader.ui.LocalSettings
 import com.qingye.reader.ui.BookCover
 import com.qingye.reader.ui.Divider as Line
 import com.qingye.reader.ui.EmptyState
@@ -131,7 +130,6 @@ private val sortOptions = listOf(
 @Composable
 fun ShelfScreen(nav: NavController) {
     val library = LocalLibrary.current
-    val settings = LocalSettings.current
     val prefs = LocalPrefs.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -290,7 +288,7 @@ fun ShelfScreen(nav: NavController) {
 
             if (filtered.isEmpty()) {
                 EmptyState(
-                    icon = { Icon(Icons.Outlined.MenuBook, null, tint = C.Brand, modifier = Modifier.size(32.dp)) },
+                    icon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, null, tint = C.Brand, modifier = Modifier.size(32.dp)) },
                     title = if (books.isEmpty()) "书架还是空的" else "没有符合条件的书",
                     subtitle = if (books.isEmpty()) "导入本地 TXT / EPUB，开始安静的阅读" else "换个筛选条件看看",
                     action = {
@@ -412,7 +410,7 @@ fun ShelfScreen(nav: NavController) {
                     showOverflow = false
                     importLauncher.launch(arrayOf("*/*"))
                 }
-                SheetAction(Icons.Outlined.MenuBook, "导入示例书") {
+                SheetAction(Icons.AutoMirrored.Outlined.MenuBook, "导入示例书") {
                     showOverflow = false
                     scope.launch {
                         showImport = true
@@ -422,14 +420,14 @@ fun ShelfScreen(nav: NavController) {
                     }
                 }
                 SheetAction(
-                    if (view == "grid") Icons.Outlined.ViewList else Icons.Outlined.GridView,
+                    if (view == "grid") Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
                     if (view == "grid") "切换为列表" else "切换为网格"
                 ) {
                     view = if (view == "grid") "list" else "grid"
                     prefs.saveShelfView(view)
                     showOverflow = false
                 }
-                SheetAction(Icons.Outlined.Sort, "书架排序与筛选") {
+                SheetAction(Icons.AutoMirrored.Outlined.Sort, "书架排序与筛选") {
                     showOverflow = false
                     showFilter = true
                 }
@@ -659,7 +657,7 @@ private fun SelectionBar(
         Column(Modifier.padding(vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth()) {
                 BarAction(Icons.Outlined.PushPin, "置顶", onPin, Modifier.weight(1f))
-                BarAction(Icons.Outlined.DriveFileMove, "移动到", onGroup, Modifier.weight(1f))
+                BarAction(Icons.AutoMirrored.Outlined.DriveFileMove, "移动到", onGroup, Modifier.weight(1f))
                 BarAction(Icons.Outlined.Share, "分享", onShare, Modifier.weight(1f))
             }
             Row(Modifier.fillMaxWidth()) {
@@ -905,7 +903,7 @@ private fun GroupPickerSheet(
                     placeholder = { Text("分组名称", color = C.Ink3) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = TextFieldDefaults.outlinedTextFieldColors(
+                    colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = C.Brand,
                         unfocusedBorderColor = C.Line,
                         cursorColor = C.Brand
@@ -964,11 +962,12 @@ private fun LibrarySearchDialog(books: List<Book>, onDismiss: () -> Unit, onOpen
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         shape = RoundedCornerShape(50),
-                        colors = TextFieldDefaults.outlinedTextFieldColors(
+                        colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = C.Brand,
                             unfocusedBorderColor = C.Line,
                             cursorColor = C.Brand,
-                            containerColor = C.Card
+                            focusedContainerColor = C.Card,
+                            unfocusedContainerColor = C.Card
                         )
                     )
                 }

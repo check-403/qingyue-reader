@@ -58,7 +58,6 @@ class ChapterLayout(
             pageHeight: Int,
             settings: ReaderSettings,
             theme: ReaderTheme,
-            density: Float,
             scaledDensity: Float
         ): ChapterLayout {
             val bodySize = settings.fontSize * scaledDensity

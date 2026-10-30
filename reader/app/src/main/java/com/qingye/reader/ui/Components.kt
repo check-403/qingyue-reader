@@ -130,7 +130,7 @@ fun BookCover(book: Book, modifier: Modifier = Modifier, radius: Dp = 6.dp) {
         if (bitmap != null) {
             Image(bitmap!!, null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
-            GeneratedCover(book, Modifier.fillMaxSize(), radius)
+            GeneratedCover(book, Modifier.fillMaxSize())
         }
     }
 }
@@ -145,7 +145,7 @@ private val coverPalettes = listOf(
 )
 
 @Composable
-private fun GeneratedCover(book: Book, modifier: Modifier, radius: Dp) {
+private fun GeneratedCover(book: Book, modifier: Modifier) {
     val palette = coverPalettes[(book.title.hashCode() and 0x7fffffff) % coverPalettes.size]
     Box(modifier.background(Brush.verticalGradient(palette))) {
         Canvas(Modifier.fillMaxSize()) {

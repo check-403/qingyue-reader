@@ -22,12 +22,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.AlertDialog
@@ -145,7 +145,7 @@ fun ProfileScreen(nav: NavController) {
                     Divider(Modifier.padding(start = 52.dp))
                     ProfileRow(Icons.Outlined.BarChart, "阅读统计", "看看时间都去了哪里", false) { nav.navigate("stats") }
                     Divider(Modifier.padding(start = 52.dp))
-                    ProfileRow(Icons.Outlined.MenuBook, "导入示例书", "三本山野与夜读的小书", false) {
+                    ProfileRow(Icons.AutoMirrored.Outlined.MenuBook, "导入示例书", "三本山野与夜读的小书", false) {
                         scope.launch {
                             busy = true
                             busyText = "正在放入示例书…"
@@ -184,7 +184,7 @@ fun ProfileScreen(nav: NavController) {
                 Column {
                     ProfileRow(Icons.Outlined.Info, "版本", BuildConfig.VERSION_NAME, false) {}
                     Divider(Modifier.padding(start = 52.dp))
-                    ProfileRow(Icons.Outlined.MenuBook, "关于青阅", "一个安静的本地阅读器", false) { showAbout = true }
+                    ProfileRow(Icons.AutoMirrored.Outlined.MenuBook, "关于青阅", "一个安静的本地阅读器", false) { showAbout = true }
                 }
             }
             Spacer(Modifier.height(26.dp))

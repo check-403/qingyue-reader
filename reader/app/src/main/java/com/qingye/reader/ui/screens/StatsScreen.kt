@@ -19,8 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,7 +44,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.navigation.NavController
 import com.qingye.reader.data.Book
 import com.qingye.reader.data.formatDuration
 import com.qingye.reader.ui.BookCover
@@ -64,7 +63,7 @@ private val ranges = listOf(
 )
 
 @Composable
-fun StatsScreen(nav: NavController) {
+fun StatsScreen() {
     val library = LocalLibrary.current
     val data = library.data
     var rangeIndex by remember { mutableIntStateOf(0) }
@@ -196,7 +195,7 @@ fun StatsScreen(nav: NavController) {
                         Modifier.fillMaxWidth().padding(vertical = 38.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(Icons.Outlined.MenuBook, null, tint = C.Ink3, modifier = Modifier.size(26.dp))
+                        Icon(Icons.AutoMirrored.Outlined.MenuBook, null, tint = C.Ink3, modifier = Modifier.size(26.dp))
                         Spacer(Modifier.height(10.dp))
                         Text("还没有阅读记录", fontSize = 13.sp, color = C.Ink3)
                         Spacer(Modifier.height(4.dp))

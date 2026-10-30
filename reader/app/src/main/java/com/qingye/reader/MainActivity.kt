@@ -16,11 +16,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
 private data class Tab(val route: String, val label: String, val icon: ImageVector, val activeIcon: ImageVector)
 
 private val tabs = listOf(
-    Tab("shelf", "书架", Icons.Outlined.MenuBook, Icons.Filled.MenuBook),
+    Tab("shelf", "书架", Icons.AutoMirrored.Outlined.MenuBook, Icons.AutoMirrored.Filled.MenuBook),
     Tab("stats", "统计", Icons.Outlined.BarChart, Icons.Filled.BarChart),
     Tab("profile", "我的", Icons.Outlined.PersonOutline, Icons.Filled.Person)
 )
@@ -106,7 +106,7 @@ private fun AppRoot() {
         Box(Modifier.weight(1f)) {
             NavHost(navController = nav, startDestination = "shelf") {
                 composable("shelf") { ShelfScreen(nav) }
-                composable("stats") { StatsScreen(nav) }
+                composable("stats") { StatsScreen() }
                 composable("profile") { ProfileScreen(nav) }
                 composable("settings") { ReadingSettingsScreen(nav) }
                 composable(
