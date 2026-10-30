@@ -667,7 +667,9 @@ class ReaderView(context: Context) : View(context) {
     }
 
     private fun drawFooter(canvas: Canvas) {
-        val title = currentChapterTitle()
+        // 页眉跟着「正在渲染的 layout」走，而不是只看 chapterIndex：
+        // 跨章、预渲染或布局尚未切换时，两者可能短暂不一致，导致页眉滞后一章。
+        val title = chapterLayout?.chapter?.title?.takeIf { it.isNotBlank() } ?: currentChapterTitle()
         footerPaint.color = theme.text
         footerPaint.alpha = 150
         val topBaseline = contentRect.top - 6f * density
