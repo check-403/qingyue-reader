@@ -27,6 +27,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.qingye.reader.data.Book
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +71,27 @@ fun SystemBars(lightStatus: Boolean, statusColor: Color = C.Bg, lightNav: Boolea
             controller.isAppearanceLightStatusBars = lightStatus
             controller.isAppearanceLightNavigationBars = lightNav
         }
+    }
+}
+
+/**
+ * 阅读页沉浸：隐藏状态栏与导航栏。
+ * 窗口已在 MainActivity.onCreate 中铺满整屏（含挖孔安全区），
+ * 因此隐藏系统栏后页面底色仍然铺满，不出现黑色条带。
+ */
+@Composable
+fun ImmersiveMode(enabled: Boolean = true) {
+    val view = LocalView.current
+    val activity = view.context.findActivity()
+    DisposableEffect(enabled) {
+        val window = activity?.window
+        val controller = window?.let { WindowInsetsControllerCompat(it, view) }
+        if (enabled) {
+            controller?.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
     }
 }
 

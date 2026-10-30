@@ -670,15 +670,10 @@ class ReaderView(context: Context) : View(context) {
         val title = currentChapterTitle()
         footerPaint.color = theme.text
         footerPaint.alpha = 150
-        val topBaseline = 14f * density
-        val atChapterStart = if (scrollMode) {
-            val l = chapterLayout
-            l == null || l.layout.getLineForVertical(scrollY.toInt().coerceAtLeast(0)) <= 1
-        } else pageIndex == 0
-        if (!atChapterStart) {
-            val ellipsized = TextUtils.ellipsize(title, footerPaint, width - 2 * contentRect.left, TextUtils.TruncateAt.END)
-            canvas.drawText(ellipsized, 0, ellipsized.length, contentRect.left, topBaseline, footerPaint)
-        }
+        val topBaseline = contentRect.top - 6f * density
+        // 章节首页也保留页眉：iReader 是「页眉章节名 + 正文居中大标题」并存
+        val ellipsized = TextUtils.ellipsize(title, footerPaint, width - 2 * contentRect.left, TextUtils.TruncateAt.END)
+        canvas.drawText(ellipsized, 0, ellipsized.length, contentRect.left, topBaseline, footerPaint)
 
         val bottomBaseline = height - 10f * density
         val pct = if (settings.progressMode == "chapter") chapterPercent() else currentPercent()
@@ -895,6 +890,8 @@ class ReaderView(context: Context) : View(context) {
                 }
                 if (scrollMode) {
                     if (wasDragging) {
+                        // 必须先 compute，否则 yVelocity 恒为 0，惯性永远不触发
+                        velocityTracker.computeCurrentVelocity(1000)
                         val vy = velocityTracker.yVelocity
                         if (scrollY < 0f) {
                             goChapter(chapterIndex - 1, Int.MAX_VALUE, animate = false)

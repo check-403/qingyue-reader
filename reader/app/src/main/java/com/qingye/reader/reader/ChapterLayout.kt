@@ -7,8 +7,6 @@ import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.AbsoluteSizeSpan
-import android.text.style.AlignmentSpan
-import android.text.style.ForegroundColorSpan
 import android.text.style.LeadingMarginSpan
 import android.text.style.StyleSpan
 import com.qingye.reader.data.Chapter
@@ -61,23 +59,36 @@ class ChapterLayout(
             scaledDensity: Float
         ): ChapterLayout {
             val bodySize = settings.fontSize * scaledDensity
-            val titleSize = bodySize * 1.22f
+            // iReader 的章节首页是居中加粗大字（标题墨迹约为正文 1.25 倍），
+            // 后续页改由页眉显示同一章节名，见 ReaderView.drawFooter。
+            val titleSize = bodySize * 1.25f
             val indent = if (settings.indent) bodySize * 2f else 0f
-            val titleGap = bodySize * 0.55f
 
             val sb = SpannableStringBuilder()
             if (chapter.title.isNotBlank()) {
+                val titleText = chapter.title.trim()
+                // 用首行缩进模拟居中：StaticLayout 对 AlignmentSpan 的处理在本工程里
+                // 会让标题行完全不可见（实测），LeadingMarginSpan 稳定可靠。
+                val titlePaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+                    textSize = titleSize
+                    typeface = if (settings.fontFamily == "serif") {
+                        Typeface.create("serif", Typeface.BOLD)
+                    } else {
+                        Typeface.create("sans-serif", Typeface.BOLD)
+                    }
+                }
+                val titleIndent = ((width - titlePaint.measureText(titleText)) / 2f).coerceAtLeast(0f)
+                // 章节首页顶部留白：否则标题会紧贴页眉，与 iReader 的版面差很多
+                val leadStart = sb.length
+                sb.append("\n")
+                sb.setSpan(AbsoluteSizeSpan(bodySize.toInt(), true), leadStart, leadStart + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 val titleStart = sb.length
-                sb.append(chapter.title.trim())
+                sb.append(titleText)
                 val titleEnd = sb.length
                 sb.setSpan(AbsoluteSizeSpan(titleSize.toInt(), true), titleStart, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 sb.setSpan(StyleSpan(Typeface.BOLD), titleStart, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                sb.setSpan(AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER), titleStart, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(LeadingMarginSpan.Standard(titleIndent.toInt(), 0), titleStart, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 sb.append("\n")
-                val gapStart = sb.length
-                sb.append("\n")
-                sb.setSpan(AbsoluteSizeSpan(titleGap.toInt().coerceAtLeast(1), true), gapStart, gapStart + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                sb.setSpan(ForegroundColorSpan(0x00000000), gapStart, gapStart + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             val prefix = sb.length
             sb.append(body)

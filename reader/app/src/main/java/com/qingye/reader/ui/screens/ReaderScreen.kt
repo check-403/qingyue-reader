@@ -93,6 +93,7 @@ import com.qingye.reader.reader.ReaderView
 import com.qingye.reader.reader.SearchHit
 import com.qingye.reader.reader.SelectionInfo
 import com.qingye.reader.ui.C
+import com.qingye.reader.ui.ImmersiveMode
 import com.qingye.reader.ui.LocalLibrary
 import com.qingye.reader.ui.LocalPrefs
 import com.qingye.reader.ui.LocalSettings
@@ -156,7 +157,7 @@ private fun ReaderLoader(nav: NavController, book: Book) {
     }
     val c = content
     if (c == null) {
-        SystemBars(lightStatus = false, statusColor = Color.Black, lightNav = false, navColor = Color.Black)
+        SystemBars(lightStatus = !theme.isDark, statusColor = Color(theme.bg), lightNav = !theme.isDark, navColor = Color(theme.bg))
         Box(Modifier.fillMaxSize().background(Color(theme.bg)), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(Modifier.size(26.dp), color = Color(theme.accent), strokeWidth = 2.dp)
@@ -167,7 +168,7 @@ private fun ReaderLoader(nav: NavController, book: Book) {
         return
     }
     if (c.text.isBlank()) {
-        SystemBars(lightStatus = false, statusColor = Color.Black, lightNav = false, navColor = Color.Black)
+        SystemBars(lightStatus = !theme.isDark, statusColor = Color(theme.bg), lightNav = !theme.isDark, navColor = Color(theme.bg))
         Box(Modifier.fillMaxSize().background(Color(theme.bg)), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("没有读到正文", fontSize = 15.sp, color = Color(theme.text))
@@ -193,6 +194,7 @@ private fun ReaderBody(
     val prefs = LocalPrefs.current
     val settings = settingsStore.settings
     val theme = Themes.resolve(settings)
+    ImmersiveMode()
     val chapterPrefixes = remember(content.chapters) {
         val arr = IntArray(content.chapters.size)
         var sum = 0
