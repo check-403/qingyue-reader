@@ -194,7 +194,7 @@ private fun ReaderBody(
     val prefs = LocalPrefs.current
     val settings = settingsStore.settings
     val theme = Themes.resolve(settings)
-    ImmersiveMode()
+    ImmersiveMode(enabled = settings.fullscreen)
     val chapterPrefixes = remember(content.chapters) {
         val arr = IntArray(content.chapters.size)
         var sum = 0

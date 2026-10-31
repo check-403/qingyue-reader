@@ -55,6 +55,7 @@ class SettingsStore(context: Context) {
         put("marginHorizontal", s.marginHorizontal.toDouble()); put("marginTop", s.marginTop.toDouble())
         put("marginBottom", s.marginBottom.toDouble()); put("indent", s.indent)
         put("showHeader", s.showHeader); put("showFooter", s.showFooter); put("progressMode", s.progressMode)
+        put("pageEdgeShadow", s.pageEdgeShadow); put("leftTapNext", s.leftTapNext); put("fullscreen", s.fullscreen)
         put("keepScreenOn", s.keepScreenOn); put("volumeKeys", s.volumeKeys)
         put("autoSpeed", s.autoSpeed); put("restMinutes", s.restMinutes)
         put("brightness", s.brightness.toDouble()); put("systemBrightness", s.systemBrightness)
@@ -79,6 +80,9 @@ class SettingsStore(context: Context) {
         indent = o.optBoolean("indent", true),
         showHeader = o.optBoolean("showHeader", true),
         showFooter = o.optBoolean("showFooter", true),
+        pageEdgeShadow = o.optBoolean("pageEdgeShadow", false),
+        leftTapNext = o.optBoolean("leftTapNext", false),
+        fullscreen = o.optBoolean("fullscreen", true),
         progressMode = o.optString("progressMode", "book"),
         keepScreenOn = o.optBoolean("keepScreenOn", true),
         volumeKeys = o.optBoolean("volumeKeys", true),

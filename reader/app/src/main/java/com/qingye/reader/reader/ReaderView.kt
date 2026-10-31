@@ -144,6 +144,11 @@ class ReaderView(context: Context) : View(context) {
     }
     private val batteryFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
+    /** 书边阴影：靠装订侧（左边）由深到浅的渐变，模拟纸张向书脊弯折的暗部。 */
+    private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private var edgeShaderHeight = 0
+    private var edgeShaderWidth = 0f
+
     fun setCallback(cb: Callback?) { callback = cb }
 
     fun load(
@@ -535,8 +540,28 @@ class ReaderView(context: Context) : View(context) {
             return
         }
         drawContent(canvas, 0f, 0f)
+        if (settings.pageEdgeShadow) drawEdgeShade(canvas)
         if (!menuVisible && (settings.showHeader || settings.showFooter)) drawFooter(canvas)
         if (selectionActive) drawSelection(canvas)
+    }
+
+    private fun drawEdgeShade(canvas: Canvas) {
+        // 宽度对齐左边距：超过内容区左边界会压暗正文开头的字。
+        // 铺满全高，否则上下留出生硬的截断边，看起来像色块而非纸张弯折。
+        val shadeWidth = contentRect.left.coerceIn(0f, 28f * density)
+        if (shadeWidth < 1f) return
+        if (edgePaint.shader == null || edgeShaderHeight != height || edgeShaderWidth != shadeWidth) {
+            val dark = if (theme.isDark) 0x50000000 else 0x2A000000
+            edgePaint.shader = LinearGradient(
+                0f, 0f, shadeWidth, 0f,
+                intArrayOf(dark, 0x00000000),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            edgeShaderHeight = height
+            edgeShaderWidth = shadeWidth
+        }
+        canvas.drawRect(0f, 0f, shadeWidth, height.toFloat(), edgePaint)
     }
 
     private fun drawContent(canvas: Canvas, dx: Float, dy: Float) {
@@ -670,7 +695,6 @@ class ReaderView(context: Context) : View(context) {
     }
 
     private fun drawFooter(canvas: Canvas) {
-        footerPaint.color = theme.text
         footerPaint.alpha = 150
         if (settings.showHeader) {
             // 页眉跟着「正在渲染的 layout」走，而不是只看 chapterIndex：
@@ -918,6 +942,17 @@ class ReaderView(context: Context) : View(context) {
                     } else if (dt < 400) {
                         val hit = hitHighlight(event.x, event.y)
                         if (hit != null) { callback?.onHighlightClick(hit); return true }
+                        // 滚动模式下点击只开菜单，左右热区不翻页。开启「点击左侧进入下一页」后
+                        // 让左侧热区直接翻到下一章，避免拇指够不到右侧时无法前进。
+                        val zone = event.x / width
+                        if (settings.leftTapNext && zone < 0.32f) {
+                            if (chapterIndex + 1 < chapters.size) {
+                                goChapter(chapterIndex + 1, 0, animate = false)
+                            } else {
+                                callback?.onMessage("已经是最后一章")
+                            }
+                            return true
+                        }
                         callback?.onTapCenter()
                     }
                     return true
@@ -938,8 +973,10 @@ class ReaderView(context: Context) : View(context) {
                     return true
                 }
                 val zone = event.x / width
+                // 「点击屏幕左侧进入下一页」：开启后左侧热区也翻下一页，
+                // 适合单手拇指操作——iReader 同名设置只翻页模式支持
                 when {
-                    zone < 0.32f -> turn(-1, animate = true)
+                    zone < 0.32f -> turn(if (settings.leftTapNext) 1 else -1, animate = true)
                     zone > 0.68f -> turn(+1, animate = true)
                     else -> callback?.onTapCenter()
                 }

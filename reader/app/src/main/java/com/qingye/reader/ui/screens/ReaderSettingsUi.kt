@@ -115,6 +115,9 @@ fun ReaderSettingsContent(
         SettingSection("显示与提醒")
         SettingSwitch("显示顶部信息区", settings.showHeader) { onChange(settings.copy(showHeader = it)) }
         SettingSwitch("显示底部信息区", settings.showFooter) { onChange(settings.copy(showFooter = it)) }
+        SettingSwitch("书边效果", settings.pageEdgeShadow) { onChange(settings.copy(pageEdgeShadow = it)) }
+        SettingSwitch("点击左侧进入下一页", settings.leftTapNext) { onChange(settings.copy(leftTapNext = it)) }
+        SettingSwitch("全屏模式", settings.fullscreen) { onChange(settings.copy(fullscreen = it)) }
         SettingSwitch("保持屏幕常亮", settings.keepScreenOn) { onChange(settings.copy(keepScreenOn = it)) }
         SettingSwitch("音量键翻页", settings.volumeKeys) { onChange(settings.copy(volumeKeys = it)) }
         Row(verticalAlignment = Alignment.CenterVertically) {

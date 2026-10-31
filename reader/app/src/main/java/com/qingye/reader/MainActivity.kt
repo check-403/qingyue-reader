@@ -118,6 +118,7 @@ private fun AppRoot() {
     // 阅读页的系统栏跟随阅读主题底色，避免页面上下出现固定黑边
     val readerTheme = Themes.resolve(LocalSettings.current.settings)
     val readerBg = Color(readerTheme.bg)
+    val readerFullscreen = LocalSettings.current.settings.fullscreen
     SystemBars(
         lightStatus = if (isReader) !readerTheme.isDark else true,
         statusColor = if (isReader) readerBg else C.Bg,
@@ -127,7 +128,9 @@ private fun AppRoot() {
     Column(
         Modifier.fillMaxSize()
             .background(C.Bg)
-            .then(if (isReader) Modifier else Modifier.windowInsetsPadding(WindowInsets.systemBars))
+            // 只有「阅读页 + 全屏」才铺满整屏；关闭全屏后系统栏可见，
+            // 必须让开其高度，否则菜单底栏会被三键导航盖住点不到。
+            .then(if (isReader && readerFullscreen) Modifier else Modifier.windowInsetsPadding(WindowInsets.systemBars))
     ) {
         Box(Modifier.weight(1f)) {
             NavHost(navController = nav, startDestination = "shelf") {
