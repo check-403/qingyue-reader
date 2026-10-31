@@ -20,3 +20,4 @@ re_reader/
 .venv/
 shark/
 .codebuddy/
+.workbuddy/
