@@ -2,6 +2,8 @@ package com.qingye.reader.ui.screens
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.Toast
@@ -225,6 +227,8 @@ private fun ReaderBody(
         )
     }
     var menuVisible by remember { mutableStateOf(false) }
+    // 每次触摸递增，用于重置「屏幕关闭时间」的计时
+    var interactionTick by remember { mutableIntStateOf(0) }
     var panel by remember { mutableStateOf(ReaderPanel.NONE) }
     var selection by remember { mutableStateOf<SelectionInfo?>(null) }
     var showColorPicker by remember { mutableStateOf(false) }
@@ -339,6 +343,10 @@ private fun ReaderBody(
                         } else {
                             menuVisible = true
                         }
+                    }
+
+                    override fun onUserInteraction() {
+                        interactionTick++
                     }
 
                     override fun onProgress(chapter: Int, charOffset: Int, percent: Float, chapterPercent: Float, page: Int, pages: Int) {
@@ -606,11 +614,23 @@ private fun ReaderBody(
         }
     }
 
-    // keep screen on
+    // 屏幕关闭时间：常亮直接挂 flag；否则每次触摸重置计时，到点取消常亮交由系统熄屏
     val activity = context as? Activity
-    DisposableEffect(settings.keepScreenOn) {
-        if (settings.keepScreenOn) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        else activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    DisposableEffect(settings.screenOffMinutes, interactionTick) {
+        val window = activity?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val minutes = settings.screenOffMinutes
+        val handler = Handler(Looper.getMainLooper())
+        val release = Runnable {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        if (minutes > 0) handler.postDelayed(release, minutes * 60_000L)
+        onDispose {
+            handler.removeCallbacks(release)
+        }
+    }
+    // 退出阅读页时务必解除常亮
+    DisposableEffect(Unit) {
         onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 

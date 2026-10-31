@@ -116,7 +116,8 @@ data class ReaderSettings(
     val leftTapNext: Boolean = false,
     val fullscreen: Boolean = true,
     val progressMode: String = "book",
-    val keepScreenOn: Boolean = true,
+    /** 0 = 阅读时一直常亮；n > 0 = 无操作 n 分钟后取消常亮，交由系统按自身超时熄屏 */
+    val screenOffMinutes: Int = 0,
     val volumeKeys: Boolean = true,
     val autoSpeed: Int = 30,
     val restMinutes: Int = 0,

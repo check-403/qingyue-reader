@@ -61,6 +61,8 @@ data class SearchHit(
 class ReaderView(context: Context) : View(context) {
     interface Callback {
         fun onTapCenter()
+        /** 任何触摸按下，用于重置「屏幕关闭时间」的计时 */
+        fun onUserInteraction()
         fun onProgress(chapter: Int, charOffset: Int, percent: Float, chapterPercent: Float, page: Int, pages: Int)
         fun onSelection(info: SelectionInfo?)
         fun onHighlightClick(highlight: Highlight)
@@ -387,7 +389,7 @@ class ReaderView(context: Context) : View(context) {
         val w = contentRect.width().toInt()
         val h = pageHeight
         if (w <= 0 || h <= 0) return
-        val built = ChapterLayout.build(chapter, body, w, h, settings, theme, scaledDensity)
+        val built = ChapterLayout.build(chapter, body, w, h, settings, theme, density, scaledDensity)
         chapterLayout = built
         pageIndex = built.pageIndexForOffset(preserveOffset)
         maxScroll = (built.layout.height - h).coerceAtLeast(0)
@@ -855,6 +857,7 @@ class ReaderView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 scroller.forceFinished(true)
+                callback?.onUserInteraction()
                 downX = event.x; downY = event.y
                 lastX = event.x; lastY = event.y
                 downAt = SystemClock.uptimeMillis()

@@ -13,6 +13,7 @@ import com.qingye.reader.data.Chapter
 import com.qingye.reader.data.ReaderSettings
 import com.qingye.reader.data.ReaderTheme
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class ReaderPage(
     val index: Int,
@@ -29,13 +30,29 @@ class ChapterLayout(
     val body: String,
     val layout: StaticLayout,
     val titlePrefixLength: Int,
+    /** 插入的空行在 layout 中的相对位置（- titlePrefixLength 之后），升序 */
+    private val spacerLayoutOffsets: IntArray,
+    /** 每个空行插入点对应的正文偏移，与 spacerLayoutOffsets 一一对应 */
+    private val spacerBodyOffsets: IntArray,
     val pages: List<ReaderPage>
 ) {
-    fun layoutOffset(bodyOffset: Int): Int =
-        (bodyOffset + titlePrefixLength).coerceIn(0, layout.text.length)
+    /**
+     * 段间距不是靠 LineHeightSpan 实现的：该接口继承自 ParagraphStyle，
+     * StaticLayout 会把它作用到整段的每一行（实测行距整段被抬高）。
+     * 这里改为在段末插入一个只承载高度的空行（AbsoluteSizeSpan 控制其行高），
+     * 字符偏移因此发生位移，所有映射都必须走下面两个函数。
+     */
+    fun layoutOffset(bodyOffset: Int): Int {
+        val b = bodyOffset.coerceIn(0, body.length)
+        return (titlePrefixLength + b + upperBound(spacerBodyOffsets, b))
+            .coerceIn(0, layout.text.length)
+    }
 
-    fun bodyOffset(layoutOffset: Int): Int =
-        (layoutOffset - titlePrefixLength).coerceIn(0, body.length)
+    fun bodyOffset(layoutOffset: Int): Int {
+        val rel = layoutOffset - titlePrefixLength
+        if (rel <= 0) return 0
+        return (rel - lowerBound(spacerLayoutOffsets, rel)).coerceIn(0, body.length)
+    }
 
     fun pageIndexForOffset(bodyOffset: Int): Int {
         val o = bodyOffset.coerceIn(0, body.length)
@@ -49,6 +66,28 @@ class ChapterLayout(
     }
 
     companion object {
+        /** 第一个 > v 的下标 */
+        private fun upperBound(arr: IntArray, v: Int): Int {
+            var lo = 0
+            var hi = arr.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (arr[mid] <= v) lo = mid + 1 else hi = mid
+            }
+            return lo
+        }
+
+        /** 第一个 >= v 的下标 */
+        private fun lowerBound(arr: IntArray, v: Int): Int {
+            var lo = 0
+            var hi = arr.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (arr[mid] < v) lo = mid + 1 else hi = mid
+            }
+            return lo
+        }
+
         fun build(
             chapter: Chapter,
             body: String,
@@ -56,6 +95,7 @@ class ChapterLayout(
             pageHeight: Int,
             settings: ReaderSettings,
             theme: ReaderTheme,
+            density: Float,
             scaledDensity: Float
         ): ChapterLayout {
             val bodySize = settings.fontSize * scaledDensity
@@ -63,6 +103,26 @@ class ChapterLayout(
             // 后续页改由页眉显示同一章节名，见 ReaderView.drawFooter。
             val titleSize = bodySize * 1.25f
             val indent = if (settings.indent) bodySize * 2f else 0f
+
+            val bodyPaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+                textSize = bodySize
+                color = theme.text
+                typeface = if (settings.fontFamily == "serif") {
+                    Typeface.create("serif", Typeface.NORMAL)
+                } else {
+                    Typeface.create("sans-serif", Typeface.NORMAL)
+                }
+                letterSpacing = 0f
+            }
+            val fm = bodyPaint.fontMetricsInt
+            // 空行的行高 ≈ 字号 × (ascent..descent 比例) × lineSpacing 倍数，
+            // 反解出能产生目标间隙的字号。ratio 由正文 paint 实测，避免写死字体常数。
+            val ratio = (fm.descent - fm.ascent).toFloat() / bodySize.coerceAtLeast(1f)
+            val gapPx = (settings.paragraphSpacing * density).roundToInt()
+            val lineMultiplier = settings.lineSpacing.coerceAtLeast(0.1f)
+            val spacerSize = if (gapPx > 0) {
+                (gapPx / (ratio * lineMultiplier)).roundToInt().coerceAtLeast(1)
+            } else 0
 
             val sb = SpannableStringBuilder()
             if (chapter.title.isNotBlank()) {
@@ -91,44 +151,73 @@ class ChapterLayout(
                 sb.append("\n")
             }
             val prefix = sb.length
-            sb.append(body)
 
-            // First-line indentation, without changing any character offsets.
-            var pStart = 0
-            while (pStart <= body.length) {
-                val nl = body.indexOf('\n', pStart)
-                val pEnd = if (nl < 0) body.length else nl
-                if (pEnd > pStart) {
-                    val firstChar = body[pStart]
-                    if (indent > 0f && !firstChar.isWhitespace()) {
+            // 逐字符写入正文，遇到真正的段落断点（前后都不是换行、且不是末尾）时补一个空行
+            val spacerLayout = ArrayList<Int>()
+            val spacerBody = ArrayList<Int>()
+            val paraStarts = ArrayList<Int>()   // 各段首字符在 layout 中的位置
+            val paraEnds = ArrayList<Int>()     // 各段末字符（换行前）在 layout 中的位置
+            var paraStartLayout = prefix
+            var i = 0
+            while (i < body.length) {
+                val ch = body[i]
+                sb.append(ch)
+                if (ch == '\n') {
+                    if (paraStartLayout < sb.length - 1) {
+                        paraStarts.add(paraStartLayout)
+                        paraEnds.add(sb.length - 1)
+                    }
+                    val prevIsNl = i > 0 && body[i - 1] == '\n'
+                    val nextIsNl = i + 1 < body.length && body[i + 1] == '\n'
+                    if (spacerSize > 0 && !prevIsNl && !nextIsNl && i < body.length - 1) {
+                        val at = sb.length
+                        sb.append("\n")
                         sb.setSpan(
-                            LeadingMarginSpan.Standard(indent.toInt(), 0),
-                            prefix + pStart, prefix + pEnd,
+                            AbsoluteSizeSpan(spacerSize, false), at, at + 1,
                             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                         )
+                        spacerLayout.add(at - prefix)
+                        spacerBody.add(i + 1)
                     }
+                    paraStartLayout = sb.length
                 }
-                if (nl < 0) break
-                pStart = nl + 1
+                i++
+            }
+            if (paraStartLayout < sb.length) {
+                paraStarts.add(paraStartLayout)
+                paraEnds.add(sb.length - 1)
             }
 
-            val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
-                textSize = bodySize
-                color = theme.text
-                typeface = if (settings.fontFamily == "serif") {
-                    Typeface.create("serif", Typeface.NORMAL)
-                } else {
-                    Typeface.create("sans-serif", Typeface.NORMAL)
+            // 首行缩进：直接用记录好的 layout 位置，避免再算一次偏移映射
+            if (indent > 0f) {
+                for (k in paraStarts.indices) {
+                    val s = paraStarts[k]
+                    val e = paraEnds[k] + 1
+                    if (e <= s || s < prefix) continue
+                    sb.setSpan(
+                        LeadingMarginSpan.Standard(indent.toInt(), 0),
+                        s, e,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
                 }
-                letterSpacing = 0f
             }
-            val builder = StaticLayout.Builder.obtain(sb, 0, sb.length, paint, max(1, width))
+
+            val builder = StaticLayout.Builder.obtain(sb, 0, sb.length, bodyPaint, max(1, width))
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setLineSpacing(0f, settings.lineSpacing)
+                .setLineSpacing(0f, lineMultiplier)
                 .setIncludePad(false)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
                 .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
             val layout = builder.build()
+
+            // 先构造好映射，再用它把 layout 行范围换算回正文偏移
+            val spacerLayoutArr = spacerLayout.toIntArray()
+            val spacerBodyArr = spacerBody.toIntArray()
+            fun bodyOffsetOf(layoutOffset: Int): Int {
+                val rel = layoutOffset - prefix
+                if (rel <= 0) return 0
+                return (rel - lowerBound(spacerLayoutArr, rel)).coerceIn(0, body.length)
+            }
 
             val pages = ArrayList<ReaderPage>()
             val lineCount = layout.lineCount
@@ -142,22 +231,19 @@ class ChapterLayout(
                     endLine++
                 }
                 if (endLine <= startLine) endLine = startLine + 1
-                val startOffset = (layout.getLineStart(startLine) - prefix).coerceIn(0, body.length)
-                val endOffset = (layout.getLineEnd(endLine - 1) - prefix).coerceIn(0, body.length)
                 pages.add(
                     ReaderPage(
                         index = pages.size,
                         top = top,
                         bottom = layout.getLineBottom(endLine - 1),
-                        startOffset = startOffset,
-                        endOffset = endOffset
+                        startOffset = bodyOffsetOf(layout.getLineStart(startLine)),
+                        endOffset = bodyOffsetOf(layout.getLineEnd(endLine - 1))
                     )
                 )
                 startLine = endLine
             }
             if (pages.isEmpty()) pages.add(ReaderPage(0, 0, 0, 0, 0))
-            return ChapterLayout(chapter, body, layout, prefix, pages)
+            return ChapterLayout(chapter, body, layout, prefix, spacerLayoutArr, spacerBodyArr, pages)
         }
     }
 }
-

@@ -58,6 +58,13 @@ fun ReaderSettingsContent(
             onChange = { onChange(settings.copy(lineSpacing = (it * 10).roundToInt() / 10f)) }
         )
         SettingSlider(
+            label = "段间距",
+            valueText = "${settings.paragraphSpacing.roundToInt()}",
+            value = settings.paragraphSpacing,
+            range = 0f..24f,
+            onChange = { onChange(settings.copy(paragraphSpacing = it.roundToInt().toFloat())) }
+        )
+        SettingSlider(
             label = "左右间距",
             valueText = "${settings.marginHorizontal.roundToInt()}",
             value = settings.marginHorizontal,
@@ -118,7 +125,14 @@ fun ReaderSettingsContent(
         SettingSwitch("书边效果", settings.pageEdgeShadow) { onChange(settings.copy(pageEdgeShadow = it)) }
         SettingSwitch("点击左侧进入下一页", settings.leftTapNext) { onChange(settings.copy(leftTapNext = it)) }
         SettingSwitch("全屏模式", settings.fullscreen) { onChange(settings.copy(fullscreen = it)) }
-        SettingSwitch("保持屏幕常亮", settings.keepScreenOn) { onChange(settings.copy(keepScreenOn = it)) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("熄屏", fontSize = 13.sp, color = C.Ink2)
+            Spacer(Modifier.weight(1f))
+            listOf(0 to "常亮", 5 to "5 分", 15 to "15 分", 30 to "30 分").forEach { (m, label) ->
+                ChoiceChip(label, settings.screenOffMinutes == m) { onChange(settings.copy(screenOffMinutes = m)) }
+                Spacer(Modifier.width(4.dp))
+            }
+        }
         SettingSwitch("音量键翻页", settings.volumeKeys) { onChange(settings.copy(volumeKeys = it)) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("阅读提醒", fontSize = 13.sp, color = C.Ink2)
@@ -222,7 +236,7 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     FilterChip(
         selected = selected,
         onClick = onClick,
-        label = { Text(label, fontSize = 11.sp) },
+        label = { Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false) },
         shape = RoundedCornerShape(50),
         colors = FilterChipDefaults.filterChipColors(
             containerColor = C.Soft,
