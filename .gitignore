@@ -6,6 +6,9 @@ local.properties
 .idea/
 .DS_Store
 
+# 签名库与口令：绝不入库，丢失会导致后续版本无法原地升级（需自行备份 reader/keystore/）
+reader/keystore/
+
 # 交付二进制
 dist/
 
