@@ -125,6 +125,15 @@ class ReaderView(context: Context) : View(context) {
     private var maxScroll = 0
     private var scrollMode = false
     private var lastNotify = 0L
+    /**
+     * 滚动模式预排版的相邻章。跨章不再是「到边界就换布局」，而是把上一章/下一章
+     * 拼在滚动坐标系里连续画出去，视口顶部越过章节边界时才把当前章换成相邻章。
+     * 换章只是移动引用（上一章/下一章本来已排好版），不会重建 StaticLayout。
+     */
+    private var aboveLayout: ChapterLayout? = null
+    private var belowLayout: ChapterLayout? = null
+    private var flinging = false
+    private var flingDir = 1
 
     // animation
     private var oldBitmap: Bitmap? = null
@@ -189,6 +198,7 @@ class ReaderView(context: Context) : View(context) {
         buildChapter(preserveOffset = initialChar)
         if (scrollMode) {
             scrollY = lineTopForOffset(initialChar).toFloat().coerceIn(0f, maxScroll.toFloat())
+            ensureNeighbors()
         }
         notifyProgress(true)
         updateClock()
@@ -219,6 +229,7 @@ class ReaderView(context: Context) : View(context) {
             buildChapter(preserveOffset = offset)
             if (scrollMode) {
                 scrollY = lineTopForOffset(offset).toFloat().coerceIn(0f, maxScroll.toFloat())
+                ensureNeighbors()
             }
         }
         updateClock()
@@ -258,30 +269,45 @@ class ReaderView(context: Context) : View(context) {
     fun currentPageCount(): Int = chapterLayout?.pages?.size ?: 0
 
     fun currentCharOffset(): Int {
-        val layout = chapterLayout ?: return 0
-        return if (scrollMode) {
-            val line = layout.layout.getLineForVertical(scrollY.toInt().coerceAtLeast(0))
-            layout.bodyOffset(layout.layout.getLineStart(line))
-        } else {
-            layout.pages.getOrNull(pageIndex)?.startOffset ?: 0
+        if (scrollMode) {
+            val (_, layout, top) = viewportAnchor() ?: return 0
+            return offsetIn(layout, top.toFloat())
         }
+        val layout = chapterLayout ?: return 0
+        return layout.pages.getOrNull(pageIndex)?.startOffset ?: 0
     }
 
     fun currentPercent(): Float {
-        val layout = chapterLayout ?: return 0f
-        val offset = currentCharOffset().coerceIn(0, layout.body.length)
-        return ((chapterPrefixChars.getOrElse(chapterIndex) { 0 } + offset).toFloat() / totalChars).coerceIn(0f, 1f)
+        val offset = currentCharOffset()
+        val ch = if (scrollMode) viewportAnchor()?.first ?: chapterIndex else chapterIndex
+        return ((chapterPrefixChars.getOrElse(ch) { 0 } + offset).toFloat() / totalChars).coerceIn(0f, 1f)
     }
 
     fun chapterPercent(): Float {
+        if (scrollMode) {
+            val (_, layout, top) = viewportAnchor() ?: return 0f
+            val offset = offsetIn(layout, top.toFloat())
+            return if (layout.body.isEmpty()) 0f else (offset.toFloat() / layout.body.length).coerceIn(0f, 1f)
+        }
         val layout = chapterLayout ?: return 0f
         val offset = currentCharOffset()
         return if (layout.body.isEmpty()) 0f else (offset.toFloat() / layout.body.length).coerceIn(0f, 1f)
     }
 
-    fun currentChapterTitle(): String = chapters.getOrNull(chapterIndex)?.title ?: ""
+    fun currentChapterTitle(): String {
+        if (scrollMode) viewportAnchor()?.let { (idx, layout, _) ->
+            return layout.chapter.title.ifBlank { chapters.getOrNull(idx)?.title ?: "" }
+        }
+        return chapters.getOrNull(chapterIndex)?.title ?: ""
+    }
 
     fun currentSnippet(): String {
+        if (scrollMode) {
+            val (_, layout, top) = viewportAnchor() ?: return ""
+            val o = offsetIn(layout, top.toFloat()).coerceIn(0, layout.body.length)
+            return layout.body.substring(o, min(layout.body.length, o + 120))
+                .replace('\n', ' ').trim()
+        }
         val layout = chapterLayout ?: return ""
         val o = currentCharOffset().coerceIn(0, layout.body.length)
         return layout.body.substring(o, min(layout.body.length, o + 120))
@@ -290,7 +316,8 @@ class ReaderView(context: Context) : View(context) {
 
     fun nextPage() {
         if (scrollMode) {
-            if (scrollY >= maxScroll - 2) {
+            // 还有下一章的预排版就继续往下滚；否则说明到底了
+            if (belowLayout == null && scrollY >= maxScroll - 2f) {
                 goChapter(chapterIndex + 1, 0, animate = false)
             } else {
                 smoothScrollBy((pageHeight * 0.88f).toInt())
@@ -302,7 +329,7 @@ class ReaderView(context: Context) : View(context) {
 
     fun prevPage() {
         if (scrollMode) {
-            if (scrollY <= 2) {
+            if (aboveLayout == null && scrollY <= 2f) {
                 goChapter(chapterIndex - 1, Int.MAX_VALUE, animate = false)
             } else {
                 smoothScrollBy((-pageHeight * 0.88f).toInt())
@@ -317,7 +344,8 @@ class ReaderView(context: Context) : View(context) {
     }
 
     fun prevChapter() {
-        goChapter(chapterIndex - 1, Int.MAX_VALUE, animate = false)
+        // 显式「上一章」落到该章开头；滚动到上一章末尾是 prevPage 的语义
+        goChapter(chapterIndex - 1, 0, animate = false)
     }
 
     fun goToChapter(index: Int, charOffset: Int = 0) {
@@ -344,6 +372,7 @@ class ReaderView(context: Context) : View(context) {
         buildChapter(preserveOffset = offset)
         if (wasScroll) {
             scrollY = lineTopForOffset(offset).toFloat().coerceIn(0f, maxScroll.toFloat())
+            ensureNeighbors()
         }
         notifyProgress(true)
         invalidate()
@@ -382,18 +411,118 @@ class ReaderView(context: Context) : View(context) {
 
     private fun buildChapter(preserveOffset: Int) {
         lastPreservedOffset = preserveOffset.coerceAtLeast(0)
-        val chapter = chapters.getOrNull(chapterIndex) ?: return
-        val start = chapter.start.coerceIn(0, fullText.length)
-        val end = chapter.end.coerceIn(start, fullText.length)
-        val body = fullText.substring(start, end)
-        val w = contentRect.width().toInt()
-        val h = pageHeight
-        if (w <= 0 || h <= 0) return
-        val built = ChapterLayout.build(chapter, body, w, h, settings, theme, density, scaledDensity)
+        val built = layoutFor(chapterIndex) ?: return
         chapterLayout = built
         pageIndex = built.pageIndexForOffset(preserveOffset)
-        maxScroll = (built.layout.height - h).coerceAtLeast(0)
+        maxScroll = (built.layout.height - pageHeight).coerceAtLeast(0)
+        // 版式或章节变了，相邻章缓存全部失效
+        aboveLayout = null
+        belowLayout = null
+        ensureNeighbors()
     }
+
+    /** 单独排版某一章，不改变当前状态；用于滚动模式的相邻章预排版 */
+    private fun layoutFor(index: Int): ChapterLayout? {
+        val chapter = chapters.getOrNull(index) ?: return null
+        val start = chapter.start.coerceIn(0, fullText.length)
+        val end = chapter.end.coerceIn(start, fullText.length)
+        val w = contentRect.width().toInt()
+        val h = pageHeight
+        if (w <= 0 || h <= 0) return null
+        return ChapterLayout.build(
+            chapter, fullText.substring(start, end), w, h, settings, theme, density, scaledDensity
+        )
+    }
+
+    private fun ensureNeighbors() {
+        if (!scrollMode || chapterLayout == null) return
+        val curH = chapterLayout!!.layout.height
+        if (aboveLayout == null && chapterIndex > 0 && scrollY < pageHeight * 1.5f) {
+            aboveLayout = layoutFor(chapterIndex - 1)
+        }
+        if (belowLayout == null && chapterIndex < chapters.lastIndex &&
+            scrollY > curH - pageHeight * 2.5f
+        ) {
+            belowLayout = layoutFor(chapterIndex + 1)
+        }
+    }
+
+    /**
+     * 视口顶部越过章节边界时，把相邻章提升为当前章。
+     * 只旋转引用，不重建排版；坐标同步平移，屏幕上的像素完全不变，所以看起来是「划过去」。
+     * 阈值放宽一行：上一章最后一行已经贴到屏幕顶端时就算换章，否则页眉会滞后一章。
+     */
+    private fun normalizeScroll(dir: Int) {
+        val cur = chapterLayout ?: return
+        if (dir > 0) {
+            val below = belowLayout ?: return
+            if (scrollY < cur.layout.height - lineHeightOf(cur)) return
+            scrollY -= cur.layout.height
+            aboveLayout = cur
+            chapterLayout = below
+            belowLayout = null
+            chapterIndex++
+            pageIndex = 0
+            maxScroll = (below.layout.height - pageHeight).coerceAtLeast(0)
+            ensureNeighbors()
+            notifyProgress(true)
+        } else if (dir < 0) {
+            val above = aboveLayout ?: return
+            if (scrollY > -lineHeightOf(above)) return
+            val aboveH = above.layout.height
+            scrollY += aboveH
+            belowLayout = cur
+            chapterLayout = above
+            aboveLayout = null
+            chapterIndex--
+            pageIndex = above.pageIndexForOffset(offsetIn(above, scrollY))
+            maxScroll = (above.layout.height - pageHeight).coerceAtLeast(0)
+            ensureNeighbors()
+            notifyProgress(true)
+        }
+    }
+
+    private fun lineHeightOf(layout: ChapterLayout): Float {
+        val l = layout.layout
+        return if (l.lineCount > 1) (l.getLineTop(1) - l.getLineTop(0)).toFloat()
+        else pageHeight * 0.05f
+    }
+
+    private fun offsetIn(layout: ChapterLayout, localTop: Float): Int {
+        val line = layout.layout.getLineForVertical(localTop.toInt().coerceAtLeast(0))
+        return layout.bodyOffset(layout.layout.getLineStart(line))
+    }
+
+    /** 视口顶部所在的章：滚动时可能刚好落在相邻章上（换章前的一瞬） */
+    private fun viewportAnchor(): Triple<Int, ChapterLayout, Int>? {
+        val cur = chapterLayout ?: return null
+        aboveLayout?.let { above ->
+            // 换章阈值放宽过一行，换章后 scrollY 会是小的负数，这种情况仍算当前章
+            if (scrollY < -pageHeight * 0.5f) {
+                return Triple(chapterIndex - 1, above, (above.layout.height + scrollY).toInt())
+            }
+        }
+        belowLayout?.let { below ->
+            if (scrollY >= cur.layout.height) {
+                return Triple(chapterIndex + 1, below, (scrollY - cur.layout.height).toInt())
+            }
+        }
+        return Triple(chapterIndex, cur, scrollY.toInt())
+    }
+
+    /** 组合内容可滚动的上下界（手势阶段，含橡皮筋） */
+    private fun scrollLo(): Float =
+        if (aboveLayout != null) contentLo() else -40f * density
+
+    private fun scrollHi(): Float =
+        if (belowLayout != null) contentHi() else maxScroll + 40f * density
+
+    /** 组合内容真正的边界，不含橡皮筋 */
+    private fun contentLo(): Float =
+        if (aboveLayout != null) -aboveLayout!!.layout.height.toFloat() else 0f
+
+    private fun contentHi(): Float =
+        if (belowLayout != null) (maxScroll + belowLayout!!.layout.height).toFloat() else maxScroll.toFloat()
 
     private fun lineTopForOffset(offset: Int): Int {
         val layout = chapterLayout ?: return 0
@@ -412,6 +541,7 @@ class ReaderView(context: Context) : View(context) {
             buildChapter(preserveOffset = 0)
             scrollY = if (charOffset == Int.MAX_VALUE) maxScroll.toFloat()
             else lineTopForOffset(charOffset).toFloat().coerceIn(0f, maxScroll.toFloat())
+            ensureNeighbors()
             notifyProgress(true)
             invalidate()
             return
@@ -516,6 +646,7 @@ class ReaderView(context: Context) : View(context) {
             buildChapter(preserveOffset = offsetToRestore)
             if (scrollMode) {
                 scrollY = if (oldScroll > 0) lineTopForOffset(oldOffset).toFloat() else 0f
+                ensureNeighbors()
             }
             invalidate()
         }
@@ -572,9 +703,14 @@ class ReaderView(context: Context) : View(context) {
         canvas.translate(dx, dy)
         canvas.clipRect(contentRect)
         if (scrollMode) {
-            canvas.translate(contentRect.left, contentRect.top - scrollY)
-            drawMarks(canvas, layout)
-            layout.layout.draw(canvas)
+            // 上一章、当前章、下一章拼成一条连续的滚动带：坐标原点取当前章顶部，
+            // 上一章占 [-aboveH, 0)，下一章从 curH 开始，所以跨章时内容自然划过而不是跳。
+            val curH = layout.layout.height
+            val aboveH = aboveLayout?.layout?.height ?: 0
+            canvas.translate(contentRect.left, contentRect.top)
+            drawSegment(canvas, aboveLayout, chapterIndex - 1, -scrollY - aboveH)
+            drawSegment(canvas, layout, chapterIndex, -scrollY)
+            drawSegment(canvas, belowLayout, chapterIndex + 1, curH - scrollY)
             canvas.restore()
             return
         }
@@ -587,15 +723,26 @@ class ReaderView(context: Context) : View(context) {
             min(pageBottomInView, contentRect.bottom)
         )
         canvas.translate(contentRect.left, contentRect.top - page.top)
-        drawMarks(canvas, layout)
+        drawMarks(canvas, layout, chapterIndex)
         layout.layout.draw(canvas)
         canvas.restore()
     }
 
-    private fun drawMarks(canvas: Canvas, layout: ChapterLayout) {
+    /** 画一章：dy 是该章顶部相对内容区顶部的偏移（负数=在上方） */
+    private fun drawSegment(canvas: Canvas, seg: ChapterLayout?, idx: Int, dy: Float) {
+        if (seg == null) return
+        if (dy >= contentRect.height() || dy + seg.layout.height <= 0f) return
+        canvas.save()
+        canvas.translate(0f, dy)
+        drawMarks(canvas, seg, idx)
+        seg.layout.draw(canvas)
+        canvas.restore()
+    }
+
+    private fun drawMarks(canvas: Canvas, layout: ChapterLayout, chapterIdx: Int) {
         val path = Path()
         for (h in highlights) {
-            if (h.chapterIndex != chapterIndex) continue
+            if (h.chapterIndex != chapterIdx) continue
             val s = layout.layoutOffset(h.start)
             val e = layout.layoutOffset(h.end)
             if (e <= s) continue
@@ -607,7 +754,7 @@ class ReaderView(context: Context) : View(context) {
             canvas.drawPath(path, p)
         }
         for (hit in searchHits) {
-            if (hit.chapterIndex != chapterIndex) continue
+            if (hit.chapterIndex != chapterIdx) continue
             val s = layout.layoutOffset(hit.start)
             val e = layout.layoutOffset(hit.end)
             if (e <= s) continue
@@ -699,10 +846,9 @@ class ReaderView(context: Context) : View(context) {
     private fun drawFooter(canvas: Canvas) {
         footerPaint.alpha = 150
         if (settings.showHeader) {
-            // 页眉跟着「正在渲染的 layout」走，而不是只看 chapterIndex：
-            // 跨章、预渲染或布局尚未切换时，两者可能短暂不一致，导致页眉滞后一章。
-            // 章节首页也保留页眉：iReader 是「页眉章节名 + 正文居中大标题」并存。
-            val title = chapterLayout?.chapter?.title?.takeIf { it.isNotBlank() } ?: currentChapterTitle()
+            // 页眉跟着「视口顶部所在章」走：滚动跨章换布局的瞬间两者可能差一帧，
+            // currentChapterTitle() 已按滚动坐标判断，不会再滞后一章。
+            val title = currentChapterTitle()
             val topBaseline = contentRect.top - 6f * density
             val ellipsized = TextUtils.ellipsize(title, footerPaint, width - 2 * contentRect.left, TextUtils.TruncateAt.END)
             canvas.drawText(ellipsized, 0, ellipsized.length, contentRect.left, topBaseline, footerPaint)
@@ -857,6 +1003,7 @@ class ReaderView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 scroller.forceFinished(true)
+                flinging = false
                 callback?.onUserInteraction()
                 downX = event.x; downY = event.y
                 lastX = event.x; lastY = event.y
@@ -890,9 +1037,12 @@ class ReaderView(context: Context) : View(context) {
                 }
                 if (dragging && scrollMode && !horizontalDrag) {
                     val delta = lastY - event.y
-                    scrollY = (scrollY + delta).coerceIn(-40f * density, maxScroll + 40f * density)
+                    scrollY = (scrollY + delta).coerceIn(scrollLo(), scrollHi())
                     lastY = event.y
                     lastX = event.x
+                    // 越过章节边界就地换章：只移动引用，画面连续，不会跳
+                    if (delta > 0.5f) normalizeScroll(1) else if (delta < -0.5f) normalizeScroll(-1)
+                    ensureNeighbors()
                     invalidate()
                     notifyProgress(false)
                     return true
@@ -928,18 +1078,16 @@ class ReaderView(context: Context) : View(context) {
                         // 必须先 compute，否则 yVelocity 恒为 0，惯性永远不触发
                         velocityTracker.computeCurrentVelocity(1000)
                         val vy = velocityTracker.yVelocity
-                        if (scrollY < 0f) {
-                            goChapter(chapterIndex - 1, Int.MAX_VALUE, animate = false)
-                            return true
-                        }
-                        if (scrollY > maxScroll + 2f) {
-                            goChapter(chapterIndex + 1, 0, animate = false)
-                            return true
-                        }
                         if (abs(vy) > 600f) {
-                            scroller.fling(0, scrollY.toInt(), 0, (-vy).toInt(), 0, 0, 0, maxScroll)
+                            flinging = true
+                            flingDir = if (vy < 0f) 1 else -1
+                            scroller.fling(
+                                0, scrollY.toInt(), 0, (-vy).toInt(), 0, 0,
+                                contentLo().toInt(), contentHi().toInt()
+                            )
                             postInvalidateOnAnimation()
                         } else {
+                            snapBackOverscroll()
                             notifyProgress(true)
                         }
                     } else if (dt < 400) {
@@ -1052,17 +1200,37 @@ class ReaderView(context: Context) : View(context) {
     }
 
     private fun smoothScrollBy(dy: Int) {
-        val target = (scrollY.toInt() + dy).coerceIn(0, maxScroll)
+        val target = (scrollY.toInt() + dy).coerceIn(contentLo().toInt(), contentHi().toInt())
+        if (target == scrollY.toInt()) return
+        flinging = true
+        flingDir = if (dy >= 0) 1 else -1
         scroller.startScroll(0, scrollY.toInt(), 0, target - scrollY.toInt(), 240)
+        postInvalidateOnAnimation()
+    }
+
+    /** 首/末章拖出边界的橡皮筋回弹 */
+    private fun snapBackOverscroll() {
+        val target = scrollY.coerceIn(contentLo(), contentHi())
+        if (abs(target - scrollY) < 0.5f) return
+        flinging = true
+        flingDir = 0
+        scroller.startScroll(0, scrollY.toInt(), 0, (target - scrollY).toInt(), 200)
         postInvalidateOnAnimation()
     }
 
     override fun computeScroll() {
         if (scroller.computeScrollOffset()) {
-            scrollY = scroller.currY.toFloat().coerceIn(0f, maxScroll.toFloat())
+            scrollY = scroller.currY.toFloat().coerceIn(scrollLo(), scrollHi())
             invalidate()
             notifyProgress(false)
+            return
         }
+        if (!flinging) return
+        // 惯性/动画结束后再归位：动画过程中换章会打乱 Scroller 的坐标系
+        flinging = false
+        normalizeScroll(flingDir)
+        ensureNeighbors()
+        invalidate()
     }
 
     private fun notifyProgress(force: Boolean) {
@@ -1070,8 +1238,9 @@ class ReaderView(context: Context) : View(context) {
         if (!force && now - lastNotify < 180) return
         lastNotify = now
         val p = currentPercent()
+        val ch = if (scrollMode) viewportAnchor()?.first ?: chapterIndex else chapterIndex
         callback?.onProgress(
-            chapterIndex,
+            ch,
             currentCharOffset(),
             p,
             chapterPercent(),
