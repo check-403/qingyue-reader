@@ -12,6 +12,10 @@ reader/keystore/
 # 交付二进制
 dist/
 
+# 内置离线语音的运行时与模型（约 45MB，由 scripts/fetch-tts-assets.sh 下载，带校验和）
+reader/app/src/main/jniLibs/
+reader/app/src/main/assets/tts/
+
 # 工具链编译产物
 tools/uhid/classes/
 tools/uhid/classes.dex

@@ -90,7 +90,9 @@ import com.qingye.reader.data.Highlight
 import com.qingye.reader.data.ReaderSettings
 import com.qingye.reader.data.ReaderTheme
 import com.qingye.reader.data.Themes
-import com.qingye.reader.reader.ReaderTts
+import com.qingye.reader.reader.SherpaTtsEngine
+import com.qingye.reader.reader.SystemTtsEngine
+import com.qingye.reader.reader.TtsEngine
 import com.qingye.reader.reader.ReaderView
 import com.qingye.reader.reader.SearchHit
 import com.qingye.reader.reader.SelectionInfo
@@ -263,7 +265,11 @@ private fun ReaderBody(
     val currentHighlight = library.bookById(book.id) ?: book
     val latestProgress by rememberUpdatedState(progress)
 
-    val tts = remember { ReaderTts(context.applicationContext) }
+    val tts: TtsEngine = remember(settings.ttsEngine) {
+        if (settings.ttsEngine == "system") SystemTtsEngine(context.applicationContext)
+        else SherpaTtsEngine(context.applicationContext)
+    }
+    DisposableEffect(tts) { onDispose { tts.release() } }
     var ttsChapter by remember { mutableIntStateOf(progress.chapter) }
     var ttsOffset by remember { mutableIntStateOf(progress.offset) }
 
@@ -461,7 +467,7 @@ private fun ReaderBody(
             },
             onTtsPlayPause = {
                 when {
-                    tts.error != null -> Toast.makeText(context, "系统未安装可用的中文语音，请在系统设置中安装语音包", Toast.LENGTH_LONG).show()
+                    tts.error != null -> Toast.makeText(context, tts.error ?: "语音不可用", Toast.LENGTH_LONG).show()
                     !tts.ready -> Toast.makeText(context, "正在准备语音…", Toast.LENGTH_SHORT).show()
                     tts.playing -> tts.stop()
                     else -> speakFrom(progress.chapter, progress.offset)
@@ -609,7 +615,7 @@ private fun ReaderBody(
             }
             library.setProgress(book.id, latestProgress.chapter, latestProgress.offset, latestProgress.percent)
             library.flush()
-            tts.shutdown()
+            tts.release()
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
@@ -906,7 +912,7 @@ private fun BottomChrome(
     panel: ReaderPanel,
     sliderValue: Float,
     autoReading: Boolean,
-    tts: ReaderTts,
+    tts: TtsEngine,
     chapterTitle: String,
     onChange: (ReaderSettings) -> Unit,
     onThemeId: (String) -> Unit,
@@ -957,9 +963,11 @@ private fun BottomChrome(
                 ready = tts.ready,
                 error = tts.error,
                 speed = settings.ttsSpeed,
+                engine = settings.ttsEngine,
                 onPlayPause = onTtsPlayPause,
                 onStop = onTtsStop,
-                onChangeSpeed = { onChange(settings.copy(ttsSpeed = it)) }
+                onChangeSpeed = { onChange(settings.copy(ttsSpeed = it)) },
+                onChangeEngine = { onChange(settings.copy(ttsEngine = it)) }
             )
             ReaderPanel.NONE -> {
                 Row(

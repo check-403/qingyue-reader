@@ -36,6 +36,15 @@ android {
         versionCode = 5
         versionName = "1.0.4"
         vectorDrawables { useSupportLibrary = true }
+        // 内置离线语音只带 arm64：sherpa-onnx 的 so 合计 25MB，4 个 ABI 全带会翻三倍。
+        // 32 位设备会装不上，这在本项目的目标机型上可以接受。
+        ndk { abiFilters += "arm64-v8a" }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    androidResources {
+        // onnx 权重本身几乎不可压缩，noCompress 省掉首次解压，直接流式拷贝
+        noCompress += "onnx"
     }
 
     buildTypes {
@@ -63,6 +72,32 @@ android {
     }
 }
 
+// 内置离线语音的运行时与模型约 45MB，不入库（见 scripts/fetch-tts-assets.sh）。
+// 缺文件时让构建直接失败并给出命令，避免打出「能装但没声音」的包。
+val ttsRequiredFiles = listOf(
+    "src/main/jniLibs/arm64-v8a/libsherpa-onnx-jni.so",
+    "src/main/jniLibs/arm64-v8a/libonnxruntime.so",
+    "src/main/assets/tts/zh_CN-xiao_ya-medium.onnx",
+    "src/main/assets/tts/lexicon.txt",
+    "src/main/assets/tts/tokens.txt",
+).map { file(it) }
+
+val checkTtsAssets = tasks.register("checkTtsAssets") {
+    group = "verification"
+    description = "确认内置离线语音的二进制约 45MB）已就位"
+    inputs.files(ttsRequiredFiles)
+    doFirst {
+        val missing = ttsRequiredFiles.filterNot { it.exists() }
+        check(missing.isEmpty()) {
+            val list = missing.joinToString("\n") { "  - ${it.path.removePrefix(projectDir.path + "/")}" }
+            "内置离线语音缺少 ${missing.size} 个文件：\n$list\n\n" +
+                "请先在本仓库根目录执行：\n  ./scripts/fetch-tts-assets.sh"
+        }
+    }
+}
+
+tasks.named("preBuild") { dependsOn(checkTtsAssets) }
+
 dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
@@ -82,4 +117,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    androidTestImplementation("androidx.test.ext:junit:1.1.5")
+    androidTestImplementation("androidx.test:runner:1.5.2")
 }

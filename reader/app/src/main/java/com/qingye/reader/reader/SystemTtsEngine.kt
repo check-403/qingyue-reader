@@ -10,13 +10,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.Locale
 
-class ReaderTts(private val context: Context) {
-    var onFinished: (() -> Unit)? = null
-    var ready by mutableStateOf(false)
+/**
+ * 系统 TTS 引擎：用手机里装的 TTS（Google / 讯飞 / 厂商自带）。
+ * 零体积，但音色、是否可用完全取决于设备；拿不到句边界，所以不回调 onSentence。
+ */
+class SystemTtsEngine(private val context: Context) : TtsEngine {
+    override var onFinished: (() -> Unit)? = null
+    override var onSentence: ((String) -> Unit)? = null
+    override var ready by mutableStateOf(false)
         private set
-    var playing by mutableStateOf(false)
+    override var playing by mutableStateOf(false)
         private set
-    var error by mutableStateOf<String?>(null)
+    override var error by mutableStateOf<String?>(null)
         private set
 
     private var tts: TextToSpeech? = null
@@ -25,7 +30,7 @@ class ReaderTts(private val context: Context) {
     private var initialized = false
     private val handler = Handler(Looper.getMainLooper())
 
-    fun init() {
+    override fun init() {
         if (initialized) return
         initialized = true
         tts = TextToSpeech(context.applicationContext) { status ->
@@ -70,11 +75,11 @@ class ReaderTts(private val context: Context) {
         }
     }
 
-    fun setSpeed(speed: Float) {
-        tts?.setSpeechRate(speed.coerceIn(0.5f, 2.0f))
+    override fun setSpeed(rate: Float) {
+        tts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
     }
 
-    fun speak(text: String) {
+    override fun speak(text: String) {
         init()
         if (text.isBlank()) return
         if (!ready) {
@@ -87,14 +92,14 @@ class ReaderTts(private val context: Context) {
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentId.toString())
     }
 
-    fun stop() {
+    override fun stop() {
         currentId++
         playing = false
         pending = null
         runCatching { tts?.stop() }
     }
 
-    fun shutdown() {
+    override fun release() {
         stop()
         runCatching { tts?.shutdown() }
         tts = null

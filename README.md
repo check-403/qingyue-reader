@@ -15,15 +15,21 @@
 ## 构建
 
 ```bash
+# 首次构建前：拉取内置离线语音的运行时与模型（约 45MB，带 SHA-256 校验）
+./scripts/fetch-tts-assets.sh
+
 cd reader
 ./gradlew :app:assembleDebug
 ```
 
-需要 JDK 21 与 Android SDK。构建产物位于 `reader/app/build/outputs/apk/debug/`。
+需要 JDK 17 与 Android SDK。构建产物位于 `reader/app/build/outputs/apk/debug/`。
+
+`sherpa-onnx` 运行时（`jniLibs/`，25.6MB）与 Piper 中文模型（`assets/tts/`，19.8MB）不入库，由上述脚本下载。缺失时 `preBuild` 会直接失败并提示该命令，不会打出没有声音的包。下载源与校验和都写死在脚本里，二进制内容可复现。
 
 ## 文档
 
 - [应用说明与功能清单](reader/README.md)
+- [朗读 / 听书设计方案与实现进展](reader/docs/TTS_DESIGN.md)
 
 ## 范围
 

@@ -60,6 +60,7 @@ class SettingsStore(context: Context) {
         put("autoSpeed", s.autoSpeed); put("restMinutes", s.restMinutes)
         put("brightness", s.brightness.toDouble()); put("systemBrightness", s.systemBrightness)
         put("eyeProtection", s.eyeProtection); put("ttsSpeed", s.ttsSpeed.toDouble())
+        put("ttsEngine", s.ttsEngine)
         put("autoRead", s.autoRead)
     }
 
@@ -92,6 +93,7 @@ class SettingsStore(context: Context) {
         systemBrightness = o.optBoolean("systemBrightness", true),
         eyeProtection = o.optBoolean("eyeProtection", false),
         ttsSpeed = o.optDouble("ttsSpeed", 1.0).toFloat(),
+        ttsEngine = o.optString("ttsEngine", "builtin"),
         autoRead = o.optBoolean("autoRead", false)
     )
 }

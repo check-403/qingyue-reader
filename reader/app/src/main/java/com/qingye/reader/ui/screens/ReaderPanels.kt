@@ -409,9 +409,11 @@ fun TtsPanel(
     ready: Boolean,
     error: String?,
     speed: Float,
+    engine: String,
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
-    onChangeSpeed: (Float) -> Unit
+    onChangeSpeed: (Float) -> Unit,
+    onChangeEngine: (String) -> Unit
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -439,6 +441,15 @@ fun TtsPanel(
             if (!ready) {
                 Spacer(Modifier.width(4.dp))
                 Text(if (error != null) error else "正在准备语音…", fontSize = 9.sp, color = panelInk(theme, 0.45f), maxLines = 1)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("引擎", fontSize = 10.sp, color = panelInk(theme, 0.45f))
+            Spacer(Modifier.width(8.dp))
+            listOf("builtin" to "内置（离线）", "system" to "系统语音").forEach { (id, label) ->
+                SmallChip(theme, label, engine == id) { onChangeEngine(id) }
+                Spacer(Modifier.width(6.dp))
             }
         }
     }

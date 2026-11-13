@@ -125,6 +125,8 @@ data class ReaderSettings(
     val systemBrightness: Boolean = true,
     val eyeProtection: Boolean = false,
     val ttsSpeed: Float = 1f,
+    /** 朗读引擎：builtin = 内置离线模型，system = 手机自带 TTS */
+    val ttsEngine: String = "builtin",
     val autoRead: Boolean = false
 )
 
