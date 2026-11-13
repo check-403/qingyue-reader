@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Settings
@@ -58,6 +59,7 @@ import com.qingye.reader.data.SampleBooks
 import com.qingye.reader.data.formatDuration
 import com.qingye.reader.ui.C
 import com.qingye.reader.ui.Divider
+import com.qingye.reader.ui.LicensesDialog
 import com.qingye.reader.ui.LocalLibrary
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -77,6 +79,7 @@ fun ProfileScreen(nav: NavController) {
     var busyText by remember { mutableStateOf("") }
     var showClear by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var showLicenses by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<Uri?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -185,6 +188,8 @@ fun ProfileScreen(nav: NavController) {
                     ProfileRow(Icons.Outlined.Info, "版本", BuildConfig.VERSION_NAME, false) {}
                     Divider(Modifier.padding(start = 52.dp))
                     ProfileRow(Icons.AutoMirrored.Outlined.MenuBook, "关于青阅", "一个安静的本地阅读器", false) { showAbout = true }
+                    Divider(Modifier.padding(start = 52.dp))
+                    ProfileRow(Icons.Outlined.Description, "开源许可", "朗读引擎与语音模型的授权条款", false) { showLicenses = true }
                 }
             }
             Spacer(Modifier.height(26.dp))
@@ -274,6 +279,10 @@ fun ProfileScreen(nav: NavController) {
             },
             confirmButton = { TextButton(onClick = { showAbout = false }) { Text("知道了", color = C.Brand) } }
         )
+    }
+
+    if (showLicenses) {
+        LicensesDialog { showLicenses = false }
     }
 }
 

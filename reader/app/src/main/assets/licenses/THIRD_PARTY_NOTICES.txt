@@ -1,0 +1,40 @@
+青阅 · 第三方组件与许可
+
+青阅自身代码以独立实现为主，但内置离线朗读依赖以下第三方组件。
+本页列出它们的分发形式与许可条款，完整许可证全文可在下方按钮查看。
+
+────────────────────────────
+1. sherpa-onnx
+   用途：内置离线语音合成（朗读）
+   版本：v2.0.1
+   许可：Apache License 2.0
+   版权：Copyright (c) 2023 Xiaomi Corporation 及 k2-fsa 贡献者
+   来源：https://github.com/k2-fsa/sherpa-onnx
+   分发形式：libsherpa-onnx-jni.so；com/k2fsa/sherpa/onnx/ 下的 Kotlin 绑定（未修改逻辑）
+
+2. ONNX Runtime
+   用途：sherpa-onnx 的推理后端
+   许可：MIT License
+   版权：Copyright (c) Microsoft Corporation
+   来源：https://github.com/microsoft/onnxruntime
+   分发形式：libonnxruntime.so
+
+3. Piper 中文语音模型 zh_CN-xiao_ya-medium（音色「小雅」）
+   来源：https://huggingface.co/rhasspy/piper-voices
+   分发形式：assets/tts/zh_CN-xiao_ya-medium.onnx、lexicon.txt、tokens.txt
+   训练数据：BZNSYP（标贝科技，https://www.data-baker.com/data/index/TNtts/）
+   许可：仅限非商业用途 —— 上游模型卡对训练数据标注为「Non-commercial use」，
+         且未对该音色单独声明许可，故按数据集条款的最严格解释处理。
+   影响：青阅本身免费、无广告、无内购，符合该限制；
+         若你要把本项目用于商业用途，必须替换该模型
+         （见 scripts/fetch-tts-assets.sh 中的 MODEL_NAME）。
+
+4. AndroidX、Jetpack Compose、Kotlin、Kotlin Coroutines
+   用途：界面、状态管理与并发
+   许可：Apache License 2.0
+   版权：Copyright (c) The Android Open Source Project、JetBrains s.r.o.
+   分发形式：经 Gradle 依赖以 AAR / JAR 引入，未修改
+
+────────────────────────────
+青阅不申请网络权限，以上组件全部在本机运行。
+本页文本随应用打包，离线可查。

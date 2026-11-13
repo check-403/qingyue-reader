@@ -30,6 +30,7 @@ cd reader
 
 - [应用说明与功能清单](reader/README.md)
 - [朗读 / 听书设计方案与实现进展](reader/docs/TTS_DESIGN.md)
+- [第三方组件与许可](reader/app/src/main/assets/licenses/THIRD_PARTY_NOTICES.txt)（应用内「我的 → 开源许可」同源，含 Apache-2.0 / MIT 全文）
 
 ## 范围
 

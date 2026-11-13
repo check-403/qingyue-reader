@@ -458,3 +458,22 @@ adb shell am instrument -w com.qingye.reader.test/androidx.test.runner.AndroidJU
 - `com/k2fsa/sherpa/onnx/Tts.kt` 必须与 `.so` 同版本升级，JNI 字段名对不上会直接崩在 `OfflineTts()` 构造。
 - 模型换新后删掉 `filesDir/tts/xiao_ya/.ready`，否则设备上仍用旧模型。
 - 内置引擎是单例式使用（`remember(settings.ttsEngine)`），切引擎会重建实例并 `release()` 旧实例；不要在多处 `new`。
+
+### 16.11 许可与分发（1.0.5）
+
+随包分发的第三方资产及其条款，已逐项落地：
+
+| 组件 | 许可 | 分发形式 |
+|---|---|---|
+| sherpa-onnx v2.0.1 | Apache-2.0 | `libsherpa-onnx-jni.so` + `com/k2fsa/sherpa/onnx/`（上游原样） |
+| ONNX Runtime | MIT | `libonnxruntime.so` |
+| Piper 音色「小雅」zh_CN-xiao_ya-medium | **仅限非商业** | `assets/tts/` 三个文件 |
+| AndroidX / Compose / Kotlin | Apache-2.0 | Gradle 依赖，未修改 |
+
+实现位置：`ui/Licenses.kt` + `assets/licenses/`。入口在「我的 → 关于 → 开源许可」。
+
+三个决定：
+
+1. **许可证全文随包打包，不放链接** —— Apache-2.0 第 4 条要求分发时附带副本，而本应用不申请网络权限，给链接等于拿不到。
+2. **全文显示前按段重排** —— 原文按 80 列硬换行，手机窄屏会二次折行到无法阅读。`reflow()` 按空行分段、段内合并换行，只改排版不改文字。
+3. **音色的非商业限制已在应用内显式披露** —— 上游 MODEL_CARD 只对训练数据（BZNSYP）标注「Non-commercial use」，未对该音色单独声明许可。按最严格解释处理。青阅免费、无广告、无内购，符合该限制；**若要商业化必须换模型**（改 `scripts/fetch-tts-assets.sh` 的 `MODEL_NAME` 与校验和）。
