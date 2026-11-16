@@ -415,7 +415,10 @@ fun TtsPanel(
     onChangeSpeed: (Float) -> Unit,
     onChangeEngine: (String) -> Unit,
     /** 朗读中收成一行：面板会盖住正在读的正文，三行设置只在暂停时可调 */
-    compact: Boolean = false
+    compact: Boolean = false,
+    /** 定时关闭分钟数，0 表示关闭 */
+    sleepMinutes: Int = 0,
+    onSetSleep: (Int) -> Unit = {}
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -430,9 +433,25 @@ fun TtsPanel(
                 Text(if (playing) "朗读中" else "朗读", fontSize = 12.sp, color = panelInk(theme, 0.85f), fontWeight = FontWeight.Medium)
                 Text(chapterTitle, fontSize = 10.sp, color = panelInk(theme, 0.45f), maxLines = 1)
             }
+            Text(
+                sleepLabel(sleepMinutes),
+                fontSize = 11.sp,
+                color = panelInk(theme, if (sleepMinutes > 0) 0.8f else 0.5f),
+                modifier = Modifier.clickable { onSetSleep(nextSleep(sleepMinutes)) }
+            )
+            Spacer(Modifier.width(16.dp))
             Text("停止", fontSize = 11.sp, color = panelInk(theme, 0.6f), modifier = Modifier.clickable { onStop() })
         }
         if (compact) return@Column
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("定时", fontSize = 10.sp, color = panelInk(theme, 0.45f))
+            Spacer(Modifier.width(8.dp))
+            listOf(0, 15, 30, 60).forEach { m ->
+                SmallChip(theme, if (m == 0) "关闭" else "${m}分", sleepMinutes == m) { onSetSleep(m) }
+                Spacer(Modifier.width(6.dp))
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("语速", fontSize = 10.sp, color = panelInk(theme, 0.45f))
@@ -561,3 +580,13 @@ fun MoreSettingsSheet(
         }
     }
 }
+
+/** 定时档位循环：关闭 → 15 → 30 → 60 → 关闭 */
+private fun nextSleep(current: Int): Int = when (current) {
+    0 -> 15
+    15 -> 30
+    30 -> 60
+    else -> 0
+}
+
+private fun sleepLabel(minutes: Int): String = if (minutes <= 0) "定时" else "定时 ${minutes}′"

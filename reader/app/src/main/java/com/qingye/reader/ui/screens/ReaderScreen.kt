@@ -275,6 +275,7 @@ private fun ReaderBody(
     // 句子 → body 偏移靠游标：引擎是顺序念的，indexOf 从上句结束处开始找，均摊 O(n)
     var speakBody by remember { mutableStateOf("") }
     var speakCursor by remember { mutableIntStateOf(0) }
+    var sleepMinutes by remember { mutableIntStateOf(0) }
 
     /** 暂停：停合成但保留高亮，恢复时从当前句接着念 */
     fun pauseTts() {
@@ -285,6 +286,7 @@ private fun ReaderBody(
     fun stopTts() {
         tts.stop()
         reader?.clearSpeaking()
+        sleepMinutes = 0
     }
 
     fun speakFrom(chapter: Int, offset: Int) {
@@ -506,7 +508,9 @@ private fun ReaderBody(
                     else -> speakFrom(ttsChapter, ttsOffset)
                 }
             },
-            onTtsStop = { stopTts() }
+            onTtsStop = { stopTts() },
+            sleepMinutes = sleepMinutes,
+            onSetSleep = { sleepMinutes = it }
         )
     }
 
@@ -621,6 +625,15 @@ private fun ReaderBody(
         if (panel == ReaderPanel.TTS) tts.init()
     }
     LaunchedEffect(settings.ttsSpeed) { tts.setSpeed(settings.ttsSpeed) }
+
+    // 定时关闭：选好就开始计时，到点只暂停（用户可能还想继续听）
+    LaunchedEffect(sleepMinutes) {
+        if (sleepMinutes <= 0) return@LaunchedEffect
+        delay(sleepMinutes * 60_000L)
+        if (tts.playing) pauseTts()
+        sleepMinutes = 0
+        Toast.makeText(context, "定时到，已暂停朗读", Toast.LENGTH_SHORT).show()
+    }
 
     // reading time
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -959,7 +972,9 @@ private fun BottomChrome(
     onAutoStop: () -> Unit,
     onMoreSettings: () -> Unit,
     onTtsPlayPause: () -> Unit,
-    onTtsStop: () -> Unit
+    onTtsStop: () -> Unit,
+    sleepMinutes: Int,
+    onSetSleep: (Int) -> Unit
 ) {
     Column(
         Modifier.fillMaxWidth().background(Color(theme.bg))
@@ -1001,7 +1016,9 @@ private fun BottomChrome(
                 onStop = onTtsStop,
                 onChangeSpeed = { onChange(settings.copy(ttsSpeed = it)) },
                 onChangeEngine = { onChange(settings.copy(ttsEngine = it)) },
-                compact = tts.playing
+                compact = tts.playing,
+                sleepMinutes = sleepMinutes,
+                onSetSleep = onSetSleep
             )
             ReaderPanel.NONE -> {
                 Row(
