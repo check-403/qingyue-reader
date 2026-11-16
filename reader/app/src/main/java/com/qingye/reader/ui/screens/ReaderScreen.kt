@@ -1,6 +1,9 @@
 package com.qingye.reader.ui.screens
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
@@ -8,6 +11,8 @@ import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -78,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.LifecycleEventObserver
@@ -90,6 +96,8 @@ import com.qingye.reader.data.Highlight
 import com.qingye.reader.data.ReaderSettings
 import com.qingye.reader.data.ReaderTheme
 import com.qingye.reader.data.Themes
+import com.qingye.reader.reader.ReadAloudBus
+import com.qingye.reader.reader.ReadAloudService
 import com.qingye.reader.reader.SherpaTtsEngine
 import com.qingye.reader.reader.SystemTtsEngine
 import com.qingye.reader.reader.TtsEngine
@@ -269,7 +277,18 @@ private fun ReaderBody(
         if (settings.ttsEngine == "system") SystemTtsEngine(context.applicationContext)
         else SherpaTtsEngine(context.applicationContext)
     }
-    DisposableEffect(tts) { onDispose { tts.release() } }
+    // Android 13+ 通知栏要用户授权；没有通知也能播，只是看不到控制条
+    val notifPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
     var ttsChapter by remember { mutableIntStateOf(progress.chapter) }
     var ttsOffset by remember { mutableIntStateOf(progress.offset) }
     // 句子 → body 偏移靠游标：引擎是顺序念的，indexOf 从上句结束处开始找，均摊 O(n)
@@ -277,16 +296,20 @@ private fun ReaderBody(
     var speakCursor by remember { mutableIntStateOf(0) }
     var sleepMinutes by remember { mutableIntStateOf(0) }
 
-    /** 暂停：停合成但保留高亮，恢复时从当前句接着念 */
+    /** 暂停：停合成但保留高亮，恢复时从当前句接着念；通知栏留着，能从锁屏继续 */
     fun pauseTts() {
         tts.stop()
+        ReadAloudBus.playing = false
+        ReadAloudService.update(context)
     }
 
-    /** 停止：连同高亮一起清掉 */
+    /** 停止：高亮、定时、前台服务一起清掉 */
     fun stopTts() {
         tts.stop()
         reader?.clearSpeaking()
         sleepMinutes = 0
+        ReadAloudBus.playing = false
+        ReadAloudService.stop(context)
     }
 
     fun speakFrom(chapter: Int, offset: Int) {
@@ -304,7 +327,19 @@ private fun ReaderBody(
         speakBody = body
         speakCursor = start
         tts.setSpeed(settings.ttsSpeed)
+        // 服务靠这份状态画通知；跨章续读也会走到这里，标题跟着换
+        ReadAloudBus.playing = true
+        ReadAloudBus.title = book.title
+        ReadAloudBus.subtitle = content.chapters.getOrNull(chapter)?.title ?: ""
+        ReadAloudService.start(context)
         tts.speak(body.substring(start))
+    }
+
+    /** 从暂停处继续：通知栏 / 锁屏 / 耳机键都走这里 */
+    fun resumeTts() {
+        if (tts.playing) return
+        tts.init()
+        speakFrom(ttsChapter, ttsOffset)
     }
 
     fun startTtsFromHere() {
@@ -313,9 +348,13 @@ private fun ReaderBody(
             return
         }
         panel = ReaderPanel.TTS
+        ensureNotificationPermission()
         tts.init()
         if (tts.playing) return          // 已在读：只把面板调出来，不打断
-        speakFrom(ttsChapter, ttsOffset)
+        // 从「现在看的这页」开始听。只有暂停在同一章时才接着刚才那句——
+        // 否则用户已经翻到别的章节了，再跳回去会莫名其妙。
+        val resumeHere = ttsChapter == progress.chapter
+        speakFrom(progress.chapter, if (resumeHere) ttsOffset else progress.offset)
     }
 
     tts.onSentence = { sentence ->
@@ -342,6 +381,29 @@ private fun ReaderBody(
         } else {
             Toast.makeText(context, "已经读到最后一章了", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    // 通知栏 / 锁屏 / 耳机键的遥控：动作回到本页执行，播放仍由本页驱动。
+    // 之所以不在服务里合成：引擎持有 AudioTrack 与协程，搬到 Service 要重写整条链路，
+    // 而前台服务已经足够让进程活过锁屏。
+    DisposableEffect(tts) {
+        ReadAloudBus.onPlay = { resumeTts() }
+        ReadAloudBus.onPause = { pauseTts() }
+        ReadAloudBus.onStop = { stopTts() }
+        ReadAloudBus.onNext = { if (ttsChapter + 1 < content.chapters.size) speakFrom(ttsChapter + 1, 0) }
+        ReadAloudBus.onPrev = { if (ttsChapter > 0) speakFrom(ttsChapter - 1, 0) }
+        onDispose {
+            ReadAloudBus.clearActions()
+            ReadAloudService.stop(context)
+            tts.release()
+        }
+    }
+
+    // 兜底同步：换引擎、出错、读完最后一章等不经过 speakFrom 的状态变化
+    val ttsPlaying = tts.playing
+    LaunchedEffect(ttsPlaying) {
+        ReadAloudBus.playing = ttsPlaying
+        if (ttsPlaying) ReadAloudService.start(context) else ReadAloudService.update(context)
     }
 
     val highlightsState by rememberUpdatedState(highlights)
@@ -648,7 +710,8 @@ private fun ReaderBody(
                 }
                 library.setProgress(book.id, latestProgress.chapter, latestProgress.offset, latestProgress.percent)
                 library.flush()
-                stopTts()
+                // 以前这里 stopTts()，所以一锁屏朗读就断。现在交给前台服务保活：
+                // 只有「停止」按钮、退出阅读页、从最近任务划掉应用才停。
             } else if (event == Lifecycle.Event.ON_START) {
                 startedAt = SystemClock.elapsedRealtime()
             }
@@ -661,7 +724,6 @@ private fun ReaderBody(
             }
             library.setProgress(book.id, latestProgress.chapter, latestProgress.offset, latestProgress.percent)
             library.flush()
-            tts.release()
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }

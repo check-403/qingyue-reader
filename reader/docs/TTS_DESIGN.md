@@ -517,3 +517,60 @@ adb shell am instrument -w com.qingye.reader.test/androidx.test.runner.AndroidJU
 - 停止朗读会顺带清掉定时，避免下次播放时被上一个定时打断
 
 验证：临时把系数改成秒级跑通「15 → 自动暂停 → 档位归零」，改回分钟后复测「定时 15′ 显示且 5 秒后仍在朗读」。系数改动没有留在代码里。
+
+## 17. P1：后台播放与通知栏（1.0.7）
+
+### 17.1 架构：服务保活，播放留在界面
+
+前台服务不合成语音、也不持有 AudioTrack —— 引擎仍是 Compose 里的实例。服务只做四件事：
+
+| 职责 | 实现 |
+|---|---|
+| 让进程活过锁屏/后台 | `startForeground(mediaPlayback)` |
+| 通知栏 / 锁屏 / 耳机键遥控 | `MediaSession` + 通知 `MediaStyle` + 4 个 action |
+| 熄屏后不断流 | `PARTIAL_WAKE_LOCK`（6 小时上限，停止/暂停即释放） |
+| 被抢占时让路 | `AudioFocusRequest`：LOSS 暂停、LOSS_TRANSIENT 暂停并在 GAIN 后续播 |
+
+播放继续放在界面里的理由：引擎持有 `AudioTrack` 和协程，搬进 Service 要重写整条
+「句子→偏移→高亮→进度」链路，而前台服务本身已经足够阻止进程被回收。
+
+`ReadAloudBus` 是两者之间的桥：服务读 `playing/title/subtitle` 画通知，遥控动作回调到界面。
+
+### 17.2 三个必须知道的坑
+
+1. **`ON_STOP → stopTts()` 是锁屏就停的元凶**。删掉这行才谈得上后台播放；同时 `tts.release()`
+   从生命周期 `onDispose` 移到遥控绑定的 `DisposableEffect`，避免两次释放。
+2. **服务被「停止瞬间的更新」复活**。`stopTts()` 把 `playing` 置 false 会触发
+   `LaunchedEffect` 里的 `update()`，若此时 `running` 还是 true，`startService` 会救活刚
+   `stopSelf()` 的服务，通知永远撤不掉。修法：`shutdown()` 先落 `running = false`，
+   `onStartCommand` 开头再挡一次。
+3. **通知通道必须 DEFAULT**。第一版用 `IMPORTANCE_LOW`，ColorOS 把低优先级通知折叠进
+   「静音通知」，媒体控制条根本点不到。改成 `read_aloud_v2` + `IMPORTANCE_DEFAULT`
+   （通道关掉声音与振动，不会响），并删除旧的 LOW 通道做一次性迁移。
+
+另外两点实现细节：
+
+- **平台 `Notification.MediaStyle` 而不是 `androidx.media`**：minSdk 26 自带，省一个依赖。
+- **`MediaMetadata.Builder` 没有 `setTitle`**（那是 media3 的 API），要用 `putString(METADATA_KEY_TITLE)`。
+
+### 17.3 「听」的起播位置
+
+改为「从当前页开始」：只有暂停在同一章时才接着刚才那句。原先固定从 `ttsChapter/ttsOffset`
+起播，用户翻到别的章节再点「听」会被拉回上次朗读的位置。
+
+### 17.4 实测（PHK110 / Android 16）
+
+| 场景 | 判定方式 | 结果 |
+|---|---|---|
+| 回桌面继续播 | `dumpsys audio` 有 `AudioTrack … state:started`（uid 10009） | 通过 |
+| 熄屏继续播 | 同上 + `PARTIAL_WAKE_LOCK 'QingYue:readAloud' ACQ` | 通过 |
+| 媒体键暂停 | `dumpsys media_session` → `PAUSED`，音轨消失，唤醒锁释放 | 通过 |
+| 媒体键恢复 | 回到 `PLAYING`，新音轨 `piid:383`，唤醒锁重新持有 | 通过 |
+| 通知卡片暂停/继续 | 控制中心媒体卡片图标在 ▶/❚❚ 间切换 | 通过 |
+| 通知内容 | `android.title=灯下读书记`、`android.text=第六章 灯下` | 通过 |
+| 点「停止」 | ServiceRecord / 前台服务 / 通知 / 活动会话 全部归零 | 通过 |
+| 退出阅读页 | 同上，四项全部归零 | 通过 |
+| 高亮跟随 | 播放中截图，蓝色底纹逐句推进 | 通过 |
+
+**未能验证**：锁屏界面的媒体卡片 —— 这台机器没设锁屏密码，唤醒直接进桌面。`MediaSession`
+已 `setSessionActivity`，有锁屏的设备会正常显示。
