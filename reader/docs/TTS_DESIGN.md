@@ -447,6 +447,8 @@ adb shell am instrument -w com.qingye.reader.test/androidx.test.runner.AndroidJU
 
 ### 16.9 剩余工作（按优先级）
 
+> 其中 1、2 已在 1.0.6 落地，实现细节见 16.12。
+
 1. **跟随 + 高亮**（P0）：`onSentence` → 把句子在 `chapterLayout.body` 里定位 → `ReaderView.followSpeaking()`（§7.1 已给实现草案，需新增 `spkChapter/spkStart/spkEnd` 与 `drawMarks` 里的一段）。
 2. **进度回写与续读**（P0）：每句/每段调 `host.saveProgress()`，节流 5 秒；续读粒度取句首。
 3. **后台服务**（P1）：`ReadAloudService` + `MediaSession`，并删掉 `ReaderScreen` 里 `ON_STOP → tts.stop()`。
@@ -477,3 +479,31 @@ adb shell am instrument -w com.qingye.reader.test/androidx.test.runner.AndroidJU
 1. **许可证全文随包打包，不放链接** —— Apache-2.0 第 4 条要求分发时附带副本，而本应用不申请网络权限，给链接等于拿不到。
 2. **全文显示前按段重排** —— 原文按 80 列硬换行，手机窄屏会二次折行到无法阅读。`reflow()` 按空行分段、段内合并换行，只改排版不改文字。
 3. **音色的非商业限制已在应用内显式披露** —— 上游 MODEL_CARD 只对训练数据（BZNSYP）标注「Non-commercial use」，未对该音色单独声明许可。按最严格解释处理。青阅免费、无广告、无内购，符合该限制；**若要商业化必须换模型**（改 `scripts/fetch-tts-assets.sh` 的 `MODEL_NAME` 与校验和）。
+
+### 16.12 朗读跟随与续读（P0 落地）
+
+| 能力 | 实现 |
+|---|---|
+| 句子高亮 | `ReaderView.drawSpeakingBand()`，按行取 `lineLeft..lineRight` 填充 |
+| 自动翻页 | 分页模式下 `layout.pageIndexForOffset(start)` 与当前页不同才换页 |
+| 滚动跟随 | 句子行离开视口 ±28% 时 `startScroll` 到视口上三分之一 |
+| 进度回写 | `followSpeaking()` 末尾 `notifyProgress(true)`，走原有 onProgress → library.setProgress |
+| 断点续读 | 每句把句首写入 `ttsOffset`；暂停不重置它，恢复时 `speakFrom(ttsChapter, ttsOffset)` |
+
+四个必须记住的点：
+
+1. **文本源必须换成 `chapterLayout.body`**。原来 `speakFrom` 用 `content.text.substring(...)`，与绘制用的不是同一份字符串；换成 body 后，句子的字符偏移、段间距空行映射、`layoutOffset()` 全部天然对齐，不需要任何换算。新增 `ReaderView.chapterBody()` 暴露它。
+2. **`onSentence` 必须在主线程**。引擎的播放循环跑在 `Dispatchers.Default`，原来直接回调；高亮/翻页是 View 操作，会偶发状态错乱。改为 `withContext(Dispatchers.Main) { onSentence?.invoke(sentence) }`，并在接口注释里写死这个契约。
+3. **高亮不能用 `getSelectionPath`**。段末插入的间距空行让 `layoutOffset(end)` 越过段界，把下一段开头也染上（实测出现"两句同时高亮"）。按行绘制 `lineLeft..lineRight` 天然止于目标行。
+4. **朗读不再和面板生命周期绑定**。原来 `LaunchedEffect(panel)` 在面板收起时 `stop()`，用户点正文想专心听，一点就停。现在只有「停止」按钮和退出阅读页才停；`暂停` 与 `停止` 分离——暂停保留高亮与位置，停止才 `clearSpeaking()`。
+
+面板还改成播放时收成一行（`compact = tts.playing`）：三行设置面板会盖住正在朗读的那一句，这正是之前"高亮突然消失"的真相（句子被面板压住了）。
+
+验证（PHK110，逐帧截图 + `QyTts` 临时日志）：
+
+| 场景 | 结果 |
+|---|---|
+| 同页内句子推进 | 高亮从「夜里读书」→「我年轻时读书」，一句一块，不越界 |
+| 章末 | 自动续第二章「旧书」，页眉与面板标题同步 |
+| 暂停 → 恢复 | `speakFrom ch=3 off=160`，从暂停句接着念（不是章首） |
+| 退出重进 | 落点与停止时一致（落库 chapter=3 / char=170） |

@@ -125,7 +125,8 @@ class SherpaTtsEngine(private val context: Context) : TtsEngine {
                 val audioTrack = ensureTrack(engine.sampleRate())
                 for ((sentence, audio) in queue) {
                     if (cancelled) break
-                    onSentence?.invoke(sentence)
+                    // 回调统一在主线程：消费方会直接操作 View（高亮、翻页）
+                    withContext(Dispatchers.Main) { onSentence?.invoke(sentence) }
                     writeSamples(audioTrack, audio.samples)
                 }
                 producer.cancel()

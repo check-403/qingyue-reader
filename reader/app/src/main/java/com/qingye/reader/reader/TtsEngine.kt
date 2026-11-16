@@ -19,7 +19,7 @@ interface TtsEngine {
     var onFinished: (() -> Unit)?
 
     /**
-     * 每开始念一句回调一次（句级进度）。
+     * 每开始念一句回调一次（句级进度）。**回调在主线程**。
      * 内置引擎逐句合成，能精确给出边界；系统引擎拿不到句边界，不会回调。
      */
     var onSentence: ((String) -> Unit)?

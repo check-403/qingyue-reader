@@ -86,6 +86,11 @@ class ReaderView(context: Context) : View(context) {
     private var dataLoaded = false
     private var lastPreservedOffset = 0
 
+    // 朗读高亮：区间是 body 偏移，与 layoutOffset() 对齐
+    private var speakChapter = -1
+    private var speakStart = -1
+    private var speakEnd = -1
+
     private var chapterPrefixChars = IntArray(0)
     private var totalChars = 1
 
@@ -406,6 +411,57 @@ class ReaderView(context: Context) : View(context) {
 
     fun setSearchHighlight(hit: SearchHit?) {
         activeSearch = hit
+        invalidate()
+    }
+
+    /** 当前章的正文（与排版、偏移共用同一份字符串）；朗读必须用它作为文本源 */
+    fun chapterBody(): String? = chapterLayout?.body
+
+    /** 当前正在排版/显示的章节下标 */
+    fun currentChapter(): Int = chapterIndex
+
+    /**
+     * 朗读跟随：把 [chapter] 的 [offset] 处带到可见位置并高亮 [start]..[end]。
+     *
+     * 分页模式只在「朗读位置不在当前页」时翻页，避免每句都重建位图；
+     * 滚动模式在该行离开视口（或贴到上边缘）时把行滚到视口上三分之一处。
+     */
+    fun followSpeaking(chapter: Int, start: Int, end: Int) {
+        if (chapter !in chapters.indices) return
+        if (chapter != chapterIndex) {
+            goToChar(chapter, start)
+        } else if (scrollMode) {
+            val layout = chapterLayout ?: return
+            val line = layout.layout.getLineForOffset(layout.layoutOffset(start))
+            val lineTop = layout.layout.getLineTop(line)
+            val lineBottom = layout.layout.getLineBottom(line)
+            val margin = pageHeight * 0.28f
+            if (lineTop < scrollY + margin || lineBottom > scrollY + pageHeight - margin) {
+                val target = (lineTop - margin).coerceIn(0f, maxScroll.toFloat())
+                scroller.forceFinished(true)
+                scroller.startScroll(0, scrollY.toInt(), 0, (target - scrollY).toInt(), 260)
+                postInvalidateOnAnimation()
+            }
+        } else {
+            val layout = chapterLayout ?: return
+            val page = layout.pageIndexForOffset(start)
+            if (page != pageIndex) {
+                pageIndex = page
+                invalidate()
+            }
+        }
+        speakChapter = chapter
+        speakStart = start
+        speakEnd = end
+        postInvalidateOnAnimation()
+        notifyProgress(true)
+    }
+
+    fun clearSpeaking() {
+        if (speakChapter == -1) return
+        speakChapter = -1
+        speakStart = -1
+        speakEnd = -1
         invalidate()
     }
 
@@ -739,8 +795,39 @@ class ReaderView(context: Context) : View(context) {
         canvas.restore()
     }
 
+    /**
+     * 朗读底色按「行」画，不用 getSelectionPath：
+     * 段末插入的间距空行会让 layoutOffset(end) 越过段界，把下一段的开头一起染上。
+     * 按行取 lineLeft..lineRight 则天然止于目标行。
+     */
+    private fun drawSpeakingBand(canvas: Canvas, layout: ChapterLayout) {
+        val text = layout.layout
+        if (text.lineCount == 0) return
+        val s = layout.layoutOffset(speakStart)
+        val e = layout.layoutOffset((speakEnd - 1).coerceAtLeast(speakStart))
+        if (e < s) return
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (theme.isDark) 0x4482B1FF else 0x332F6FEB
+        }
+        val first = text.getLineForOffset(s)
+        val last = text.getLineForOffset(e)
+        for (line in first..last) {
+            canvas.drawRect(
+                text.getLineLeft(line),
+                text.getLineTop(line).toFloat(),
+                text.getLineRight(line),
+                text.getLineBottom(line).toFloat(),
+                paint
+            )
+        }
+    }
+
     private fun drawMarks(canvas: Canvas, layout: ChapterLayout, chapterIdx: Int) {
         val path = Path()
+        // 朗读中的句子：底色带。先画，让划线/搜索命中仍压在上面
+        if (chapterIdx == speakChapter && speakEnd > speakStart) {
+            drawSpeakingBand(canvas, layout)
+        }
         for (h in highlights) {
             if (h.chapterIndex != chapterIdx) continue
             val s = layout.layoutOffset(h.start)

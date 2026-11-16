@@ -413,7 +413,9 @@ fun TtsPanel(
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
     onChangeSpeed: (Float) -> Unit,
-    onChangeEngine: (String) -> Unit
+    onChangeEngine: (String) -> Unit,
+    /** 朗读中收成一行：面板会盖住正在读的正文，三行设置只在暂停时可调 */
+    compact: Boolean = false
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -430,6 +432,7 @@ fun TtsPanel(
             }
             Text("停止", fontSize = 11.sp, color = panelInk(theme, 0.6f), modifier = Modifier.clickable { onStop() })
         }
+        if (compact) return@Column
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("语速", fontSize = 10.sp, color = panelInk(theme, 0.45f))

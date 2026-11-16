@@ -272,21 +272,37 @@ private fun ReaderBody(
     DisposableEffect(tts) { onDispose { tts.release() } }
     var ttsChapter by remember { mutableIntStateOf(progress.chapter) }
     var ttsOffset by remember { mutableIntStateOf(progress.offset) }
+    // 句子 → body 偏移靠游标：引擎是顺序念的，indexOf 从上句结束处开始找，均摊 O(n)
+    var speakBody by remember { mutableStateOf("") }
+    var speakCursor by remember { mutableIntStateOf(0) }
+
+    /** 暂停：停合成但保留高亮，恢复时从当前句接着念 */
+    fun pauseTts() {
+        tts.stop()
+    }
+
+    /** 停止：连同高亮一起清掉 */
+    fun stopTts() {
+        tts.stop()
+        reader?.clearSpeaking()
+    }
 
     fun speakFrom(chapter: Int, offset: Int) {
         if (chapter !in content.chapters.indices) return
-        val c = content.chapters[chapter]
-        val start = (c.start + offset.coerceAtLeast(0)).coerceIn(c.start, c.end)
-        val body = content.text.substring(start, c.end).trim()
-        if (body.isBlank()) {
+        // 文本源必须是排版用的那份 body：字符偏移、段间距空行、高亮才对得上
+        reader?.goToChapter(chapter, offset)
+        val body = reader?.chapterBody() ?: return
+        val start = offset.coerceIn(0, body.length)
+        if (body.substring(start).isBlank()) {
             if (chapter + 1 < content.chapters.size) speakFrom(chapter + 1, 0)
             return
         }
         ttsChapter = chapter
-        ttsOffset = offset
-        reader?.goToChapter(chapter, offset)
+        ttsOffset = start
+        speakBody = body
+        speakCursor = start
         tts.setSpeed(settings.ttsSpeed)
-        tts.speak(body)
+        tts.speak(body.substring(start))
     }
 
     fun startTtsFromHere() {
@@ -296,11 +312,28 @@ private fun ReaderBody(
         }
         panel = ReaderPanel.TTS
         tts.init()
-        if (tts.playing) tts.stop()
-        speakFrom(progress.chapter, progress.offset)
+        if (tts.playing) return          // 已在读：只把面板调出来，不打断
+        speakFrom(ttsChapter, ttsOffset)
+    }
+
+    tts.onSentence = { sentence ->
+        val body = speakBody
+        if (sentence.isNotBlank() && body.isNotEmpty()) {
+            val from = speakCursor.coerceIn(0, body.length)
+            var idx = body.indexOf(sentence, from)
+            if (idx < 0) idx = body.indexOf(sentence)   // 兜底：引擎归一化过标点时从头找
+            if (idx >= 0) {
+                val end = idx + sentence.length
+                speakCursor = end
+                ttsOffset = idx
+                // 高亮 + 跟随都在 ReaderView 内完成，进度经 onProgress 回写
+                reader?.followSpeaking(ttsChapter, idx, end)
+            }
+        }
     }
 
     tts.onFinished = {
+        reader?.clearSpeaking()
         val next = ttsChapter + 1
         if (next < content.chapters.size) {
             speakFrom(next, 0)
@@ -469,11 +502,11 @@ private fun ReaderBody(
                 when {
                     tts.error != null -> Toast.makeText(context, tts.error ?: "语音不可用", Toast.LENGTH_LONG).show()
                     !tts.ready -> Toast.makeText(context, "正在准备语音…", Toast.LENGTH_SHORT).show()
-                    tts.playing -> tts.stop()
-                    else -> speakFrom(progress.chapter, progress.offset)
+                    tts.playing -> pauseTts()
+                    else -> speakFrom(ttsChapter, ttsOffset)
                 }
             },
-            onTtsStop = { tts.stop() }
+            onTtsStop = { stopTts() }
         )
     }
 
@@ -584,8 +617,8 @@ private fun ReaderBody(
         if (!menuVisible) panel = ReaderPanel.NONE
     }
     LaunchedEffect(panel) {
+        // 面板收起不等于停止朗读：只有「停止」按钮和退出阅读页才停
         if (panel == ReaderPanel.TTS) tts.init()
-        if (panel != ReaderPanel.TTS && tts.playing) tts.stop()
     }
     LaunchedEffect(settings.ttsSpeed) { tts.setSpeed(settings.ttsSpeed) }
 
@@ -602,7 +635,7 @@ private fun ReaderBody(
                 }
                 library.setProgress(book.id, latestProgress.chapter, latestProgress.offset, latestProgress.percent)
                 library.flush()
-                tts.stop()
+                stopTts()
             } else if (event == Lifecycle.Event.ON_START) {
                 startedAt = SystemClock.elapsedRealtime()
             }
@@ -967,7 +1000,8 @@ private fun BottomChrome(
                 onPlayPause = onTtsPlayPause,
                 onStop = onTtsStop,
                 onChangeSpeed = { onChange(settings.copy(ttsSpeed = it)) },
-                onChangeEngine = { onChange(settings.copy(ttsEngine = it)) }
+                onChangeEngine = { onChange(settings.copy(ttsEngine = it)) },
+                compact = tts.playing
             )
             ReaderPanel.NONE -> {
                 Row(
