@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 朗读前台服务：让播放活过锁屏/切后台。仍然不申请 INTERNET，「不联网」的产品定位不变 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -8,12 +9,22 @@
     <!-- 屏幕熄灭后保住 CPU，否则 AudioTrack 会断流 -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- 本机导入：Android 8–10 读取共享存储；Android 11+ 使用“所有文件访问”扫描本地书籍。
+         仅用于 TXT / EPUB 导入，应用仍不申请网络权限。 -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
     <application
         android:name=".ReaderApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="true"
+        android:requestLegacyExternalStorage="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.QingYue">

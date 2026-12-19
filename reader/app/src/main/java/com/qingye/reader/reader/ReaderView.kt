@@ -582,6 +582,9 @@ class ReaderView(context: Context) : View(context) {
 
     private fun lineTopForOffset(offset: Int): Int {
         val layout = chapterLayout ?: return 0
+        // 正文偏移 0 在版面上位于章节标题之后；滚动模式进入章首时应从版面
+        // 顶部开始，让章节标题完整露出，不能直接滚到正文第一行。
+        if (offset <= 0) return 0
         val line = layout.layout.getLineForOffset(layout.layoutOffset(offset))
         return layout.layout.getLineTop(line)
     }
@@ -694,16 +697,19 @@ class ReaderView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        val firstLayout = chapterLayout == null
         val oldOffset = if (chapterLayout != null) currentCharOffset() else 0
-        val oldScroll = scrollY
         computeContentRect()
         val offsetToRestore = if (chapterLayout != null) oldOffset else lastPreservedOffset
         if (dataLoaded) {
             buildChapter(preserveOffset = offsetToRestore)
+            // 首次拿到尺寸时 load() 里的 buildChapter 因宽高为 0 会跳过；
+            // 这里重建完页码/滚动位置后要重新上报一次真实进度。
             if (scrollMode) {
-                scrollY = if (oldScroll > 0) lineTopForOffset(oldOffset).toFloat() else 0f
+                scrollY = lineTopForOffset(offsetToRestore).toFloat().coerceIn(0f, maxScroll.toFloat())
                 ensureNeighbors()
             }
+            if (firstLayout) notifyProgress(true)
             invalidate()
         }
     }
@@ -1321,6 +1327,9 @@ class ReaderView(context: Context) : View(context) {
     }
 
     private fun notifyProgress(force: Boolean) {
+        // 首帧测量完成前 chapterLayout 为空，此时的 currentCharOffset() 恒为 0。
+        // 绝不能把这个假 0 报给 Compose，否则恢复阅读时保存的精确位置会被覆盖回章首。
+        if (chapterLayout == null) return
         val now = SystemClock.uptimeMillis()
         if (!force && now - lastNotify < 180) return
         lastNotify = now

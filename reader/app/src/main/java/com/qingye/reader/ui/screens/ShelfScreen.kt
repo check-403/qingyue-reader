@@ -2,8 +2,6 @@ package com.qingye.reader.ui.screens
 
 import android.content.Intent
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -93,8 +91,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.NavController
 import com.qingye.reader.data.Book
-import com.qingye.reader.data.BookImporter
-import com.qingye.reader.data.DuplicateBookException
 import com.qingye.reader.data.SampleBooks
 import com.qingye.reader.data.ShelfGroup
 import com.qingye.reader.data.formatDuration
@@ -151,36 +147,6 @@ fun ShelfScreen(nav: NavController) {
     var progressFilter by remember { mutableStateOf(ProgressFilter.ALL) }
     var sort by remember { mutableStateOf(prefs.sort) }
     var view by remember { mutableStateOf(prefs.shelfView) }
-
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        scope.launch {
-            showImport = true
-            var ok = 0
-            val failures = ArrayList<String>()
-            uris.forEachIndexed { i, uri ->
-                importText = "正在导入 ${i + 1} / ${uris.size}"
-                try {
-                    BookImporter.import(context, library, uri)
-                    ok++
-                } catch (e: DuplicateBookException) {
-                    failures.add("《${e.existingTitle}》已在书架")
-                } catch (e: Exception) {
-                    failures.add(e.message ?: "导入失败")
-                }
-            }
-            showImport = false
-            val msg = buildString {
-                if (ok > 0) append("已导入 $ok 本书")
-                if (failures.isNotEmpty()) {
-                    if (ok > 0) append(" · ")
-                    append(failures.first())
-                    if (failures.size > 1) append(" 等 ${failures.size} 个问题")
-                }
-            }
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-        }
-    }
 
     val filtered = remember(books, groupFilter, progressFilter, sort, groups) {
         val collator = Collator.getInstance(Locale.CHINA)
@@ -294,7 +260,7 @@ fun ShelfScreen(nav: NavController) {
                     action = {
                         if (books.isEmpty()) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                PrimaryButton("导入书籍") { importLauncher.launch(arrayOf("*/*")) }
+                                PrimaryButton("本机导入") { nav.navigate("localImport") }
                                 SecondaryButton("示例书") {
                                     scope.launch {
                                         showImport = true
@@ -406,9 +372,9 @@ fun ShelfScreen(nav: NavController) {
             dragHandle = { SheetHandle() }
         ) {
             Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-                SheetAction(Icons.Outlined.Add, "导入本地书籍") {
+                SheetAction(Icons.Outlined.Add, "本机导入") {
                     showOverflow = false
-                    importLauncher.launch(arrayOf("*/*"))
+                    nav.navigate("localImport")
                 }
                 SheetAction(Icons.AutoMirrored.Outlined.MenuBook, "导入示例书") {
                     showOverflow = false

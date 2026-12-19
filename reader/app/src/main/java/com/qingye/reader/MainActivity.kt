@@ -58,6 +58,7 @@ import com.qingye.reader.ui.LocalPrefs
 import com.qingye.reader.ui.LocalSettings
 import com.qingye.reader.ui.QingYueTheme
 import com.qingye.reader.ui.SystemBars
+import com.qingye.reader.ui.screens.LocalImportScreen
 import com.qingye.reader.ui.screens.ProfileScreen
 import com.qingye.reader.ui.screens.ReaderScreen
 import com.qingye.reader.ui.screens.ReadingSettingsScreen
@@ -135,6 +136,7 @@ private fun AppRoot() {
         Box(Modifier.weight(1f)) {
             NavHost(navController = nav, startDestination = "shelf") {
                 composable("shelf") { ShelfScreen(nav) }
+                composable("localImport") { LocalImportScreen(nav) }
                 composable("stats") { StatsScreen() }
                 composable("profile") { ProfileScreen(nav) }
                 composable("settings") { ReadingSettingsScreen(nav) }

@@ -290,6 +290,7 @@ class LibraryStore(private val context: Context) {
     private fun Book.toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("title", title); put("author", author); put("format", format)
         put("textFile", textFile)
+        put("sourcePath", sourcePath ?: JSONObject.NULL)
         put("coverFile", coverFile ?: JSONObject.NULL)
         put("hash", hash); put("sizeBytes", sizeBytes); put("addedAt", addedAt)
         put("lastReadAt", lastReadAt); put("chapterCount", chapterCount); put("charCount", charCount)
@@ -332,6 +333,7 @@ class LibraryStore(private val context: Context) {
                     author = b.optString("author", "佚名"),
                     format = b.optString("format", "TXT"),
                     textFile = b.optString("textFile"),
+                    sourcePath = if (b.isNull("sourcePath")) null else b.optString("sourcePath").takeIf { it.isNotBlank() },
                     coverFile = if (b.isNull("coverFile")) null else b.optString("coverFile").takeIf { it.isNotBlank() },
                     hash = b.optString("hash"),
                     sizeBytes = b.optLong("sizeBytes"),

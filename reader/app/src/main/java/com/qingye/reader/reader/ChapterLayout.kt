@@ -56,6 +56,9 @@ class ChapterLayout(
 
     fun pageIndexForOffset(bodyOffset: Int): Int {
         val o = bodyOffset.coerceIn(0, body.length)
+        // 正文开头在分页模式下固定落在含章节标题的第 0 页；
+        // 避免标题前缀占满整页时被后续 startOffset 同为 0 的页抢走。
+        if (o <= 0) return 0
         val idx = pages.indexOfLast { it.startOffset <= o }
         return if (idx < 0) 0 else idx
     }

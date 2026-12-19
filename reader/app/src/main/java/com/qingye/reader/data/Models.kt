@@ -22,7 +22,9 @@ data class Book(
     val finished: Boolean = false,
     val groupId: String? = null,
     val pinned: Boolean = false,
-    val readingSeconds: Long = 0L
+    val readingSeconds: Long = 0L,
+    /** 从手机目录直接导入时记录原文件路径，用于列表标记“已在书架”；SAF 导入为空 */
+    val sourcePath: String? = null
 ) {
     val isUnread: Boolean get() = percent <= 0.0001f
     val progressLabel: String

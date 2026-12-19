@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Upload
@@ -147,6 +148,8 @@ fun ProfileScreen(nav: NavController) {
                     ProfileRow(Icons.Outlined.Settings, "阅读设置", "字号、行距、翻页与主题", false) { nav.navigate("settings") }
                     Divider(Modifier.padding(start = 52.dp))
                     ProfileRow(Icons.Outlined.BarChart, "阅读统计", "看看时间都去了哪里", false) { nav.navigate("stats") }
+                    Divider(Modifier.padding(start = 52.dp))
+                    ProfileRow(Icons.Outlined.FolderOpen, "本机导入", "扫描手机里的 TXT / EPUB", false) { nav.navigate("localImport") }
                     Divider(Modifier.padding(start = 52.dp))
                     ProfileRow(Icons.AutoMirrored.Outlined.MenuBook, "导入示例书", "三本山野与夜读的小书", false) {
                         scope.launch {
