@@ -571,7 +571,20 @@ class ReaderView(context: Context) : View(context) {
         if (aboveLayout != null) contentLo() else -40f * density
 
     private fun scrollHi(): Float =
-        if (belowLayout != null) contentHi() else maxScroll + 40f * density
+        if (belowLayout != null) forwardLimit() else maxScroll + 40f * density
+
+    /**
+     * 向前滚动允许到达的位置。
+     * 下一章比一屏短（例如只有标题的空章）时，contentHi() 会小于换章阈值
+     * cur.height - lineHeight，scrollY 被卡在阈值前，用户怎么滑都进不了下一章。
+     * 存在下一章时至少放到换章阈值，normalizeScroll 会立刻接管并切换章节。
+     */
+    private fun forwardLimit(): Float {
+        if (belowLayout == null) return contentHi()
+        val cur = chapterLayout ?: return contentHi()
+        val cross = (cur.layout.height - lineHeightOf(cur)).coerceAtLeast(0f) + 1f
+        return maxOf(contentHi(), cross)
+    }
 
     /** 组合内容真正的边界，不含橡皮筋 */
     private fun contentLo(): Float =
@@ -1176,7 +1189,7 @@ class ReaderView(context: Context) : View(context) {
                             flingDir = if (vy < 0f) 1 else -1
                             scroller.fling(
                                 0, scrollY.toInt(), 0, (-vy).toInt(), 0, 0,
-                                contentLo().toInt(), contentHi().toInt()
+                                contentLo().toInt(), forwardLimit().toInt()
                             )
                             postInvalidateOnAnimation()
                         } else {
@@ -1293,7 +1306,7 @@ class ReaderView(context: Context) : View(context) {
     }
 
     private fun smoothScrollBy(dy: Int) {
-        val target = (scrollY.toInt() + dy).coerceIn(contentLo().toInt(), contentHi().toInt())
+        val target = (scrollY.toInt() + dy).coerceIn(contentLo().toInt(), forwardLimit().toInt())
         if (target == scrollY.toInt()) return
         flinging = true
         flingDir = if (dy >= 0) 1 else -1

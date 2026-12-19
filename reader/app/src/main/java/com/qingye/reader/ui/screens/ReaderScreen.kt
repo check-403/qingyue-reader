@@ -117,7 +117,13 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.abs
 
-private data class ReaderContent(val text: String, val chapters: List<Chapter>)
+private data class ReaderContent(
+    val text: String,
+    val chapters: List<Chapter>,
+    val initialChapter: Int,
+    val initialOffset: Int,
+    val migrated: Boolean = false
+)
 
 private data class ReaderProgress(
     val chapter: Int = 0,
@@ -157,15 +163,35 @@ private fun MissingBook(nav: NavController) {
 private fun ReaderLoader(nav: NavController, book: Book) {
     val library = LocalLibrary.current
     val theme = Themes.resolve(LocalSettings.current.settings)
-    val initialChapter = remember(book.id) { book.progressChapter }
     var content by remember(book.id) { mutableStateOf<ReaderContent?>(null) }
     LaunchedEffect(book.id) {
-        content = withContext(Dispatchers.IO) {
+        val loaded = withContext(Dispatchers.IO) {
             val text = library.readText(book)
-            var chapters = library.loadChapters(book.id)
-            if (chapters.isEmpty()) chapters = ChapterSplitter.split(text, book.title)
-            ReaderContent(text, chapters)
+            val cached = library.loadChapters(book.id)
+            if (cached.isEmpty()) {
+                ReaderContent(text, ChapterSplitter.split(text, book.title), book.progressChapter, book.progressChar)
+            } else {
+                val cleaned = ChapterSplitter.cleanCached(cached, book.progressChapter, book.progressChar)
+                if (cleaned.changed) library.saveChapters(book.id, cleaned.chapters)
+                ReaderContent(
+                    text = text,
+                    chapters = cleaned.chapters,
+                    initialChapter = cleaned.progressChapter,
+                    initialOffset = cleaned.progressChar,
+                    migrated = cleaned.changed
+                )
+            }
         }
+        if (loaded.migrated) {
+            library.updateBook(
+                book.copy(
+                    chapterCount = loaded.chapters.size,
+                    progressChapter = loaded.initialChapter,
+                    progressChar = loaded.initialOffset
+                )
+            )
+        }
+        content = loaded
     }
     val c = content
     if (c == null) {
@@ -190,7 +216,7 @@ private fun ReaderLoader(nav: NavController, book: Book) {
         }
         return
     }
-    ReaderBody(nav, book, c, initialChapter)
+    ReaderBody(nav, book, c, c.initialChapter, c.initialOffset)
 }
 
 @Composable
@@ -198,7 +224,8 @@ private fun ReaderBody(
     nav: NavController,
     book: Book,
     content: ReaderContent,
-    initialChapter: Int
+    initialChapter: Int,
+    initialOffset: Int
 ) {
     val context = LocalContext.current
     val library = LocalLibrary.current
@@ -229,8 +256,8 @@ private fun ReaderBody(
         mutableStateOf(
             ReaderProgress(
                 chapter = initialChapter.coerceIn(0, content.chapters.lastIndex.coerceAtLeast(0)),
-                offset = book.progressChar,
-                percent = percentOf(initialChapter, book.progressChar),
+                offset = initialOffset,
+                percent = percentOf(initialChapter, initialOffset),
                 page = 1,
                 pages = 1
             )
@@ -483,7 +510,7 @@ private fun ReaderBody(
                     text = content.text,
                     chapters = content.chapters,
                     initialChapter = initialChapter,
-                    initialChar = book.progressChar,
+                    initialChar = initialOffset,
                     settings = settingsStore.settings,
                     theme = theme,
                     highlights = highlightsState,
