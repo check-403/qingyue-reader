@@ -9,8 +9,15 @@ plugins {
 // 已安装的包就再也升不上去（INSTALL_FAILED_UPDATE_INCOMPATIBLE，只能卸载重装）。
 // 这里把签名库放到工程内，debug 和 release 都用它，保证每次构建出来的证书一致。
 val keystorePropsFile = rootProject.file("keystore/keystore.properties")
+val hasQingyueKeystore = keystorePropsFile.exists()
 val keystoreProps = Properties().apply {
-    if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
+    if (hasQingyueKeystore) keystorePropsFile.inputStream().use { load(it) }
+}
+if (!hasQingyueKeystore) {
+    logger.lifecycle(
+        "未找到 ${keystorePropsFile.path}，debug / release 将回退使用默认 debug 签名" +
+            "（正式发布请参考 reader/keystore.properties.example）"
+    )
 }
 
 android {
@@ -18,14 +25,20 @@ android {
     compileSdk = 34
 
     signingConfigs {
-        create("qingyue") {
-            check(keystorePropsFile.exists()) {
-                "缺少 ${keystorePropsFile.path}，没有签名库无法出包"
+        if (hasQingyueKeystore) {
+            create("qingyue") {
+                val storeFileName = keystoreProps.getProperty("storeFile")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: error("${keystorePropsFile.path} 缺少 storeFile 配置")
+                val resolvedStoreFile = rootProject.file("keystore/$storeFileName")
+                check(resolvedStoreFile.exists()) {
+                    "找不到签名库文件：${resolvedStoreFile.path}"
+                }
+                storeFile = resolvedStoreFile
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
             }
-            storeFile = rootProject.file("keystore/${keystoreProps.getProperty("storeFile")}")
-            storePassword = keystoreProps.getProperty("storePassword")
-            keyAlias = keystoreProps.getProperty("keyAlias")
-            keyPassword = keystoreProps.getProperty("keyPassword")
         }
     }
 
@@ -49,11 +62,17 @@ android {
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("qingyue")
+            if (hasQingyueKeystore) {
+                signingConfig = signingConfigs.getByName("qingyue")
+            }
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("qingyue")
+            signingConfig = if (hasQingyueKeystore) {
+                signingConfigs.getByName("qingyue")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

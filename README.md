@@ -26,6 +26,8 @@ cd reader
 
 `sherpa-onnx` 运行时（`jniLibs/`，25.6MB）与 Piper 中文模型（`assets/tts/`，19.8MB）不入库，由上述脚本下载。缺失时 `preBuild` 会直接失败并提示该命令，不会打出没有声音的包。下载源与校验和都写死在脚本里，二进制内容可复现。
 
+若未配置 `reader/keystore/keystore.properties`，`debug` 与 `release` 构建会自动回退使用默认 `debug` 签名，克隆仓库后可直接编译；正式发布签名配置模板见 [reader/keystore.properties.example](reader/keystore.properties.example)。
+
 ## 文档
 
 - [应用说明与功能清单](reader/README.md)
@@ -35,3 +37,9 @@ cd reader
 ## 范围
 
 仅覆盖本地阅读模块，不含书城、会员、支付、广告、云同步与 AI 功能。书籍格式仅支持 TXT 与 EPUB，不含 PDF / MOBI / DRM。
+
+## 开源协议
+
+- **源码许可**：本项目自身源码采用 [MIT License](LICENSE)。
+- **第三方组件**：详见 [THIRD_PARTY_NOTICES.txt](reader/app/src/main/assets/licenses/THIRD_PARTY_NOTICES.txt)（`sherpa-onnx`、AndroidX、Jetpack Compose、Kotlin 为 Apache-2.0；`ONNX Runtime` 为 MIT）。
+- **语音模型限制**：`scripts/fetch-tts-assets.sh` 默认下载的 Piper 中文语音模型 `zh_CN-xiao_ya-medium`（基于 BZNSYP 数据集训练）**仅限非商业用途**。MIT 协议仅覆盖本项目源码，不包含该第三方模型；如需商业使用，必须自行替换为商业许可的语音模型，或仅使用系统 TTS。
