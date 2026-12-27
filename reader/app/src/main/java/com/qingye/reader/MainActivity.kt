@@ -2,6 +2,7 @@ package com.qingye.reader
 
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -66,6 +67,24 @@ import com.qingye.reader.ui.screens.ShelfScreen
 import com.qingye.reader.ui.screens.StatsScreen
 
 class MainActivity : ComponentActivity() {
+    var volumeKeyHandler: ((Int) -> Boolean)? = null
+    private var handledVolumeKey: Int? = null
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (volumeKeyHandler?.invoke(event.keyCode) == true) {
+                    handledVolumeKey = event.keyCode
+                    return true
+                }
+            } else if (event.action == KeyEvent.ACTION_UP && handledVolumeKey == event.keyCode) {
+                handledVolumeKey = null
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 内容自绘到系统栏与挖孔安全区：隐藏系统栏后底图仍可铺满整屏

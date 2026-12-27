@@ -6,6 +6,36 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONObject
 
+object SettingsLogic {
+    fun toggleNight(s: ReaderSettings): ReaderSettings {
+        return if (s.themeId == "night") {
+            s.copy(themeId = s.lastLightThemeId.takeIf { it != "night" } ?: "green")
+        } else {
+            val keepLight = if (Themes.resolve(s).isDark) s.lastLightThemeId else s.themeId
+            s.copy(lastLightThemeId = keepLight, themeId = "night")
+        }
+    }
+
+    fun applyTheme(s: ReaderSettings, themeId: String): ReaderSettings {
+        return if (themeId == "night") {
+            val keepLight = if (Themes.resolve(s).isDark) s.lastLightThemeId else s.themeId
+            s.copy(lastLightThemeId = keepLight.takeIf { it != "night" } ?: "green", themeId = "night")
+        } else {
+            s.copy(themeId = themeId, lastLightThemeId = themeId)
+        }
+    }
+
+    fun applyCustomTheme(s: ReaderSettings, bg: Int, text: Int): ReaderSettings {
+        val nextLastLight = if (!Themes.isColorDark(bg)) "custom" else s.lastLightThemeId
+        return s.copy(themeId = "custom", customBg = bg, customText = text, lastLightThemeId = nextLastLight)
+    }
+
+    fun toggleSystemBrightness(s: ReaderSettings, useSystem: Boolean, fallbackBrightness: Float = 0.5f): ReaderSettings {
+        val nextBrightness = if (!useSystem && s.brightness < 0f) fallbackBrightness.coerceIn(0.03f, 1f) else s.brightness
+        return s.copy(systemBrightness = useSystem, brightness = nextBrightness)
+    }
+}
+
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("reader_settings", Context.MODE_PRIVATE)
 
@@ -21,24 +51,15 @@ class SettingsStore(context: Context) {
     }
 
     fun toggleNight() {
-        update { s ->
-            if (s.themeId == "night") {
-                s.copy(themeId = s.lastLightThemeId.takeIf { it != "night" } ?: "green")
-            } else {
-                s.copy(lastLightThemeId = s.themeId, themeId = "night")
-            }
-        }
+        update { SettingsLogic.toggleNight(it) }
     }
 
     fun applyTheme(themeId: String) {
-        update { s ->
-            if (themeId == "night") s.copy(lastLightThemeId = s.themeId.takeIf { it != "night" } ?: "green", themeId = "night")
-            else s.copy(themeId = themeId, lastLightThemeId = themeId)
-        }
+        update { SettingsLogic.applyTheme(it, themeId) }
     }
 
     fun applyCustomTheme(bg: Int, text: Int) {
-        update { it.copy(themeId = "custom", customBg = bg, customText = text) }
+        update { SettingsLogic.applyCustomTheme(it, bg, text) }
     }
 
     private fun load(): ReaderSettings {

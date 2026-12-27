@@ -18,6 +18,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -27,6 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** 从 assets/licenses 读取许可文本；读不到时返回可见的提示而不是崩溃 */
 private fun readLicense(context: Context, name: String): String = runCatching {
@@ -57,6 +60,9 @@ fun LicensesDialog(onDismiss: () -> Unit) {
 
     val shown = full
     if (shown == null) {
+        val notices by produceState(initialValue = "正在加载…", key1 = context) {
+            value = withContext(Dispatchers.IO) { readLicense(context, "THIRD_PARTY_NOTICES.txt") }
+        }
         Dialog(onDismissRequest = onDismiss) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -68,7 +74,7 @@ fun LicensesDialog(onDismiss: () -> Unit) {
                     Spacer(Modifier.height(10.dp))
                     Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                         Text(
-                            readLicense(context, "THIRD_PARTY_NOTICES.txt"),
+                            notices,
                             fontSize = 11.5.sp,
                             color = C.Ink2,
                             lineHeight = 18.sp
@@ -77,10 +83,10 @@ fun LicensesDialog(onDismiss: () -> Unit) {
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton({
-                            full = "Apache License 2.0" to readLicense(context, "Apache-2.0.txt")
+                            full = "Apache License 2.0" to "Apache-2.0.txt"
                         }) { Text("Apache-2.0 全文", fontSize = 11.sp, color = C.Brand) }
                         TextButton({
-                            full = "MIT License" to readLicense(context, "MIT.txt")
+                            full = "MIT License" to "MIT.txt"
                         }) { Text("MIT 全文", fontSize = 11.sp, color = C.Brand) }
                         Spacer(Modifier.weight(1f))
                         TextButton(onDismiss) { Text("关闭", fontSize = 13.sp, color = C.Brand) }
@@ -89,6 +95,9 @@ fun LicensesDialog(onDismiss: () -> Unit) {
             }
         }
     } else {
+        val bodyText by produceState(initialValue = "正在加载…", key1 = shown.second) {
+            value = withContext(Dispatchers.IO) { reflow(readLicense(context, shown.second)) }
+        }
         Dialog(onDismissRequest = { full = null }) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -102,7 +111,7 @@ fun LicensesDialog(onDismiss: () -> Unit) {
                         Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())
                     ) {
                         Text(
-                            reflow(shown.second),
+                            bodyText,
                             fontSize = 11.sp,
                             lineHeight = 17.sp,
                             color = C.Ink2

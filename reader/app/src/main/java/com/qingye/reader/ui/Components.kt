@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -136,14 +137,58 @@ fun EmptyState(
     }
 }
 
+internal fun calculateInSampleSize(srcWidth: Int, srcHeight: Int, reqWidth: Int, reqHeight: Int): Int {
+    if (srcWidth <= 0 || srcHeight <= 0 || reqWidth <= 0 || reqHeight <= 0) return 1
+    var inSampleSize = 1
+    if (srcHeight > reqHeight || srcWidth > reqWidth) {
+        val halfHeight = srcHeight / 2
+        val halfWidth = srcWidth / 2
+        while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
+            inSampleSize *= 2
+        }
+    }
+    return inSampleSize.coerceAtLeast(1)
+}
+
+private object CoverBitmapCache {
+    private val maxKb = 24 * 1024
+    private val cache = object : LruCache<String, ImageBitmap>(maxKb) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            ((value.width * value.height * 4L) / 1024L).toInt().coerceAtLeast(1)
+    }
+
+    fun get(key: String): ImageBitmap? = cache.get(key)
+    fun put(key: String, bitmap: ImageBitmap) {
+        cache.put(key, bitmap)
+    }
+}
+
 @Composable
 fun BookCover(book: Book, modifier: Modifier = Modifier, radius: Dp = 6.dp) {
     val context = LocalContext.current
-    val file = remember(book.coverFile) { book.coverFile?.let { java.io.File(context.filesDir, "reader/covers/$it") } }
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = book.coverFile) {
+    val coverName = book.coverFile
+    val file = remember(coverName) { coverName?.let { java.io.File(context.filesDir, "reader/covers/$it") } }
+    val cached = remember(coverName) { coverName?.let { CoverBitmapCache.get(it) } }
+    val bitmap by produceState<ImageBitmap?>(initialValue = cached, key1 = coverName) {
+        if (coverName == null) {
+            value = null
+            return@produceState
+        }
+        CoverBitmapCache.get(coverName)?.let {
+            value = it
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
             file?.takeIf { it.exists() }?.let { f ->
-                BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap()
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.absolutePath, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@let null
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 240, 320)
+                }
+                BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()?.also {
+                    CoverBitmapCache.put(coverName, it)
+                }
             }
         }
     }

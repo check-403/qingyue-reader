@@ -20,6 +20,7 @@ object BookImporter {
     const val MAX_BYTES = 120L * 1024 * 1024
 
     private val textSuffixes = listOf(".txt", ".text", ".md")
+    private val authorRegex = Regex("(?m)^\\s*作\\s*者\\s*[:：]\\s*(.+)$")
 
     fun isSupportedName(name: String): Boolean {
         val lower = name.lowercase(Locale.ROOT)
@@ -112,11 +113,15 @@ object BookImporter {
     }
 
     suspend fun importAsset(context: Context, library: LibraryStore, assetPath: String, title: String, author: String): Book {
-        val bytes = context.assets.open(assetPath).use { it.readBytes() }
-        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val (bytes, hash) = withContext(Dispatchers.IO) {
+            val raw = context.assets.open(assetPath).use { it.readBytes() }
+            val digest = MessageDigest.getInstance("SHA-256").digest(raw).joinToString("") { "%02x".format(it) }
+            raw to digest
+        }
         library.data.books.firstOrNull { it.hash == hash }?.let { return it }
-        val tmp = File(context.cacheDir, "asset_${UUID.randomUUID()}.tmp")
-        tmp.writeBytes(bytes)
+        val tmp = withContext(Dispatchers.IO) {
+            File(context.cacheDir, "asset_${UUID.randomUUID()}.tmp").also { it.writeBytes(bytes) }
+        }
         try {
             return importFile(context, library, tmp, "$title.txt", hash, false, title, author)
         } finally {
@@ -157,8 +162,9 @@ object BookImporter {
             } else {
                 val bytes = file.readBytes()
                 val decoded = TextDecoder.decode(bytes)
-                val detectedAuthor = Regex("(?m)^\\s*作\\s*者\\s*[:：]\\s*(.+)$")
-                    .find(decoded.text)?.groupValues?.get(1)?.trim()?.take(30)
+                val headEnd = decoded.text.length.coerceAtMost(4000)
+                val detectedAuthor = authorRegex
+                    .find(decoded.text.substring(0, headEnd))?.groupValues?.get(1)?.trim()?.take(30)
                 val title = titleOverride ?: fallbackTitle
                 ParsedContent(
                     title = title,
@@ -259,8 +265,8 @@ object BookImporter {
         return runCatching {
             file.inputStream().use { input: InputStream ->
                 val b = ByteArray(4)
-                input.read(b)
-                b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte()
+                val n = input.read(b)
+                n >= 2 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte()
             }
         }.getOrDefault(false)
     }

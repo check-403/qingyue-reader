@@ -48,6 +48,7 @@ class ReadAloudService : Service() {
 
     /** 被瞬时打断（来电、导航播报）时记一笔，拿到焦点后自动续上 */
     private var resumeOnGain = false
+    private var foregroundStarted = false
 
     override fun onCreate() {
         super.onCreate()
@@ -93,10 +94,15 @@ class ReadAloudService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android 12+ 要求 startForegroundService() 之后必须先调用 startForeground() 才能 stopSelf()
+        if (intent?.action == ACTION_START || !foregroundStarted) {
+            ensureForeground()
+        }
         // 已经收摊却又来了一条指令（典型是停止瞬间界面推来的 ACTION_UPDATE）：
         // 直接忽略并结束，否则 stopSelf 之后又被 startService 救活，通知永远撤不掉。
-        if (!running) {
-            stopSelf()
+        if (!running || !startRequested) {
+            ensureForeground()
+            shutdown()
             return START_NOT_STICKY
         }
         when (intent?.action) {
@@ -137,12 +143,30 @@ class ReadAloudService : Service() {
 
     override fun onDestroy() {
         running = false
+        startRequested = false
+        foregroundStarted = false
         releaseWake()
         abandonFocus()
         session?.isActive = false
         session?.release()
         session = null
         super.onDestroy()
+    }
+
+    private fun ensureForeground() {
+        if (foregroundStarted) return
+        val notification = buildNotification(ReadAloudBus.playing)
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            notification,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                0
+            }
+        )
+        foregroundStarted = true
     }
 
     /** 通知、锁屏状态、唤醒锁、音频焦点全部按当前 [ReadAloudBus] 状态刷新一遍 */
@@ -159,12 +183,14 @@ class ReadAloudService : Service() {
                 0
             }
         )
+        foregroundStarted = true
         updateSession(playing)
         if (playing) {
             acquireWake()
             requestFocus()
         } else {
             releaseWake()
+            if (!resumeOnGain) abandonFocus()
         }
     }
 
@@ -295,17 +321,23 @@ class ReadAloudService : Service() {
             .setOnAudioFocusChangeListener({ change ->
                 when (change) {
                     AudioManager.AUDIOFOCUS_LOSS -> {
+                        hasFocus = false
                         resumeOnGain = false
+                        abandonFocus()
                         ReadAloudBus.onPause?.invoke()
                     }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                        hasFocus = false
                         resumeOnGain = ReadAloudBus.playing
                         if (resumeOnGain) ReadAloudBus.onPause?.invoke()
                     }
-                    AudioManager.AUDIOFOCUS_GAIN -> if (resumeOnGain) {
-                        resumeOnGain = false
-                        ReadAloudBus.onPlay?.invoke()
+                    AudioManager.AUDIOFOCUS_GAIN -> {
+                        hasFocus = true
+                        if (resumeOnGain) {
+                            resumeOnGain = false
+                            ReadAloudBus.onPlay?.invoke()
+                        }
                     }
                 }
             }, Handler(Looper.getMainLooper()))
@@ -324,6 +356,8 @@ class ReadAloudService : Service() {
     private fun shutdown() {
         // 先落旗再停：running=false 之后 update() 不再发启动请求，晚到的指令也会被上面的判断挡掉
         running = false
+        startRequested = false
+        foregroundStarted = false
         releaseWake()
         abandonFocus()
         ReadAloudBus.playing = false
@@ -348,7 +382,11 @@ class ReadAloudService : Service() {
         var running = false
             private set
 
+        @Volatile
+        private var startRequested = false
+
         fun start(context: Context) {
+            startRequested = true
             if (running) {
                 update(context)
                 return
@@ -372,6 +410,7 @@ class ReadAloudService : Service() {
         }
 
         fun stop(context: Context) {
+            startRequested = false
             if (!running) return
             runCatching {
                 context.startService(

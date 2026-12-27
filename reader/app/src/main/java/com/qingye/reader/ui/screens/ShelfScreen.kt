@@ -122,6 +122,8 @@ private val sortOptions = listOf(
     SortOption("progress", "阅读进度")
 )
 
+internal fun computeBulkPinTarget(books: List<Book>): Boolean = books.any { !it.pinned }
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ShelfScreen(nav: NavController) {
@@ -142,6 +144,8 @@ fun ShelfScreen(nav: NavController) {
     var detailBook by remember { mutableStateOf<Book?>(null) }
     var groupTargets by remember { mutableStateOf<Set<String>?>(null) }
     var deleteTargets by remember { mutableStateOf<Set<String>?>(null) }
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var managingGroup by remember { mutableStateOf<ShelfGroup?>(null) }
     var showAbout by remember { mutableStateOf(false) }
     var groupFilter by remember { mutableStateOf<String?>(null) }
     var progressFilter by remember { mutableStateOf(ProgressFilter.ALL) }
@@ -317,10 +321,12 @@ fun ShelfScreen(nav: NavController) {
         if (selectionMode) {
             SelectionBar(
                 modifier = Modifier.align(Alignment.BottomCenter),
+                enabled = selected.isNotEmpty(),
                 onPin = {
-                    val anyUnpinned = selected.mapNotNull { library.bookById(it) }.any { !it.pinned }
-                    selected.forEach { library.togglePin(it) }
-                    Toast.makeText(context, if (anyUnpinned) "已置顶" else "已取消置顶", Toast.LENGTH_SHORT).show()
+                    val targetBooks = selected.mapNotNull { library.bookById(it) }
+                    val pin = computeBulkPinTarget(targetBooks)
+                    library.setPinned(selected.toSet(), pin)
+                    Toast.makeText(context, if (pin) "已置顶" else "已取消置顶", Toast.LENGTH_SHORT).show()
                 },
                 onGroup = { groupTargets = selected.toSet() },
                 onShare = {
@@ -328,11 +334,9 @@ fun ShelfScreen(nav: NavController) {
                     shareBooks(context, list)
                 },
                 onMarkRead = {
-                    selected.forEach { id ->
-                        val b = library.bookById(id) ?: return@forEach
-                        library.setProgress(id, b.progressChapter, b.progressChar, if (b.finished) 0f else 1f, !b.finished)
-                    }
-                    Toast.makeText(context, "已更新阅读状态", Toast.LENGTH_SHORT).show()
+                    val markRead = selected.mapNotNull { library.bookById(it) }.any { !it.finished }
+                    library.setFinished(selected.toSet(), markRead)
+                    Toast.makeText(context, if (markRead) "已标记为已读完" else "已重置为未读", Toast.LENGTH_SHORT).show()
                 },
                 onDelete = { deleteTargets = selected.toSet() },
                 onMore = {
@@ -358,9 +362,87 @@ fun ShelfScreen(nav: NavController) {
             onSort = { sort = it; prefs.saveSort(it) },
             onView = { view = it; prefs.saveShelfView(it) },
             onProgress = { progressFilter = it },
-            onCreateGroup = {
-                val g = library.addGroup("新分组")
-                groupFilter = g.id
+            onCreateGroup = { showCreateGroupDialog = true },
+            onManageGroup = { managingGroup = it }
+        )
+    }
+
+    if (showCreateGroupDialog) {
+        var groupName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateGroupDialog = false },
+            containerColor = C.Card,
+            title = { Text("新建分组", color = C.Ink) },
+            text = {
+                OutlinedTextField(
+                    value = groupName,
+                    onValueChange = { groupName = it },
+                    placeholder = { Text("输入分组名称", color = C.Ink3) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = C.Brand,
+                        unfocusedBorderColor = C.Line,
+                        cursorColor = C.Brand
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = groupName.isNotBlank(),
+                    onClick = {
+                        val g = library.addGroup(groupName.trim())
+                        groupFilter = g.id
+                        showCreateGroupDialog = false
+                    }
+                ) { Text("创建", color = C.Brand) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateGroupDialog = false }) { Text("取消", color = C.Ink2) }
+            }
+        )
+    }
+
+    managingGroup?.let { g ->
+        var groupName by remember(g.id) { mutableStateOf(g.name) }
+        AlertDialog(
+            onDismissRequest = { managingGroup = null },
+            containerColor = C.Card,
+            title = { Text("管理分组", color = C.Ink) },
+            text = {
+                OutlinedTextField(
+                    value = groupName,
+                    onValueChange = { groupName = it },
+                    placeholder = { Text("分组名称", color = C.Ink3) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = C.Brand,
+                        unfocusedBorderColor = C.Line,
+                        cursorColor = C.Brand
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = groupName.isNotBlank(),
+                    onClick = {
+                        library.renameGroup(g.id, groupName.trim())
+                        managingGroup = null
+                    }
+                ) { Text("保存", color = C.Brand) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            library.deleteGroup(g.id)
+                            if (groupFilter == g.id) groupFilter = null
+                            managingGroup = null
+                        }
+                    ) { Text("删除", color = C.Danger) }
+                    TextButton(onClick = { managingGroup = null }) { Text("取消", color = C.Ink2) }
+                }
             }
         )
     }
@@ -612,6 +694,7 @@ private fun ListBook(book: Book, selected: Boolean, selectionMode: Boolean, onCl
 @Composable
 private fun SelectionBar(
     modifier: Modifier = Modifier,
+    enabled: Boolean,
     onPin: () -> Unit,
     onGroup: () -> Unit,
     onShare: () -> Unit,
@@ -622,28 +705,45 @@ private fun SelectionBar(
     Surface(modifier = modifier.fillMaxWidth(), color = C.Card, shadowElevation = 10.dp) {
         Column(Modifier.padding(vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth()) {
-                BarAction(Icons.Outlined.PushPin, "置顶", onPin, Modifier.weight(1f))
-                BarAction(Icons.AutoMirrored.Outlined.DriveFileMove, "移动到", onGroup, Modifier.weight(1f))
-                BarAction(Icons.Outlined.Share, "分享", onShare, Modifier.weight(1f))
+                BarAction(Icons.Outlined.PushPin, "置顶", onPin, Modifier.weight(1f), enabled = enabled)
+                BarAction(Icons.AutoMirrored.Outlined.DriveFileMove, "移动到", onGroup, Modifier.weight(1f), enabled = enabled)
+                BarAction(Icons.Outlined.Share, "分享", onShare, Modifier.weight(1f), enabled = enabled)
             }
             Row(Modifier.fillMaxWidth()) {
-                BarAction(Icons.Outlined.CheckCircle, "标记已读", onMarkRead, Modifier.weight(1f))
-                BarAction(Icons.Outlined.Delete, "删除", onDelete, Modifier.weight(1f), danger = true)
-                BarAction(Icons.Outlined.MoreHoriz, "更多", onMore, Modifier.weight(1f))
+                BarAction(Icons.Outlined.CheckCircle, "标记已读", onMarkRead, Modifier.weight(1f), enabled = enabled)
+                BarAction(Icons.Outlined.Delete, "删除", onDelete, Modifier.weight(1f), danger = true, enabled = enabled)
+                BarAction(Icons.Outlined.MoreHoriz, "更多", onMore, Modifier.weight(1f), enabled = enabled)
             }
         }
     }
 }
 
 @Composable
-private fun BarAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit, modifier: Modifier, danger: Boolean = false) {
+private fun BarAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    danger: Boolean = false,
+    enabled: Boolean = true
+) {
+    val iconColor = when {
+        !enabled -> C.Ink3.copy(alpha = 0.4f)
+        danger -> C.Danger
+        else -> C.Ink
+    }
+    val textColor = when {
+        !enabled -> C.Ink3.copy(alpha = 0.4f)
+        danger -> C.Danger
+        else -> C.Ink2
+    }
     Column(
-        modifier.clickable(onClick = onClick).padding(vertical = 6.dp),
+        modifier.clickable(enabled = enabled, onClick = onClick).padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(icon, null, tint = if (danger) C.Danger else C.Ink, modifier = Modifier.size(21.dp))
+        Icon(icon, null, tint = iconColor, modifier = Modifier.size(21.dp))
         Spacer(Modifier.height(3.dp))
-        Text(label, fontSize = 10.5.sp, color = if (danger) C.Danger else C.Ink2)
+        Text(label, fontSize = 10.5.sp, color = textColor)
     }
 }
 
@@ -666,7 +766,7 @@ private fun SheetAction(icon: androidx.compose.ui.graphics.vector.ImageVector, l
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun FilterSheet(
     groups: List<ShelfGroup>,
@@ -679,18 +779,51 @@ private fun FilterSheet(
     onSort: (String) -> Unit,
     onView: (String) -> Unit,
     onProgress: (ProgressFilter) -> Unit,
-    onCreateGroup: () -> Unit
+    onCreateGroup: () -> Unit,
+    onManageGroup: (ShelfGroup) -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = C.Card, dragHandle = { SheetHandle() }) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 28.dp)) {
             Text("筛选与排序", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = C.Ink)
             Spacer(Modifier.height(18.dp))
-            Text("分组", fontSize = 12.sp, color = C.Ink3)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("分组", fontSize = 12.sp, color = C.Ink3)
+                if (groups.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text("点编辑图标可重命名或删除", fontSize = 10.sp, color = C.Ink3.copy(alpha = 0.7f))
+                }
+            }
             Spacer(Modifier.height(8.dp))
             FlowChips {
                 ChipItem("全部", groupFilter == null) { onGroup(null) }
                 ChipItem("未分组", groupFilter == "none") { onGroup("none") }
-                groups.forEach { g -> ChipItem(g.name, groupFilter == g.id) { onGroup(g.id) } }
+                groups.forEach { g ->
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (groupFilter == g.id) C.BrandSoft else C.Soft)
+                            .combinedClickable(
+                                onClick = { onGroup(g.id) },
+                                onLongClick = { onManageGroup(g) }
+                            )
+                            .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            g.name,
+                            fontSize = 12.sp,
+                            color = if (groupFilter == g.id) C.Brand else C.Ink2,
+                            fontWeight = if (groupFilter == g.id) FontWeight.Medium else FontWeight.Normal
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            Icons.Outlined.Edit,
+                            "管理分组",
+                            tint = (if (groupFilter == g.id) C.Brand else C.Ink3).copy(alpha = 0.7f),
+                            modifier = Modifier.size(14.dp).clickable { onManageGroup(g) }
+                        )
+                    }
+                }
                 ChipItem("+ 新建", false, onClick = onCreateGroup)
             }
             Spacer(Modifier.height(18.dp))

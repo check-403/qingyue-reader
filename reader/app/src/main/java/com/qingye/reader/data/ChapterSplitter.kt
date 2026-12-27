@@ -10,6 +10,7 @@ object ChapterSplitter {
         "^\\s*((?:序章|序言|楔子|引子|前言|后记|尾声|终章|大结局|番外)(?:[\\s　:：、.．·\\-—]+.*)?)\\s*$"
     )
     private val english = Regex("^\\s*((?:chapter|part|book)\\s+[0-9ivxlcdm]+(?:[\\s:：.\\-]+.*)?)\\s*$", RegexOption.IGNORE_CASE)
+    private val multiSpace = Regex("\\s+")
 
     private fun isHeading(line: String): Boolean {
         val t = line.trim()
@@ -23,25 +24,37 @@ object ChapterSplitter {
     fun split(text: String, fallbackTitle: String = "正文"): List<Chapter> {
         if (text.isBlank()) return listOf(Chapter(0, fallbackTitle, 0, 0))
         val headings = ArrayList<Triple<Int, Int, String>>() // lineStart, bodyStart, title
+        val textLen = text.length
         var offset = 0
-        for (line in text.split('\n')) {
-            if (isHeading(line)) {
-                val bodyStart = (offset + line.length + 1).coerceAtMost(text.length)
-                val title = line.trim().replace(Regex("\\s+"), " ")
-                val prev = headings.lastOrNull()
-                // 很多 TXT 的章标题会紧接着重复一行（常带全角缩进，OCR 还可能
-                // 多出间隔号或个别字符）。两个标题之间没有任何正文时视为同一章
-                // 的重复标题：保留首个标题的 lineStart 作为上一章 end，但把
-                // bodyStart 后移到最后一个重复标题之后，避免生成空章。
-                if (prev != null &&
-                    prev.second <= offset && text.substring(prev.second, offset).isBlank()
-                ) {
-                    headings[headings.lastIndex] = Triple(prev.first, bodyStart, title)
-                } else {
-                    headings.add(Triple(offset, bodyStart, title))
+        while (offset <= textLen) {
+            val nl = text.indexOf('\n', offset)
+            val lineEnd = if (nl < 0) textLen else nl
+            var ts = offset
+            while (ts < lineEnd && text[ts].isWhitespace()) ts++
+            var te = lineEnd
+            while (te > ts && text[te - 1].isWhitespace()) te--
+            val trimmedLen = te - ts
+            if (trimmedLen in 2..40) {
+                val trimmed = text.substring(ts, te)
+                if (isHeading(trimmed)) {
+                    val bodyStart = (lineEnd + 1).coerceAtMost(textLen)
+                    val title = trimmed.replace(multiSpace, " ")
+                    val prev = headings.lastOrNull()
+                    // 很多 TXT 的章标题会紧接着重复一行（常带全角缩进，OCR 还可能
+                    // 多出间隔号或个别字符）。两个标题之间没有任何正文时视为同一章
+                    // 的重复标题：保留首个标题的 lineStart 作为上一章 end，但把
+                    // bodyStart 后移到最后一个重复标题之后，避免生成空章。
+                    if (prev != null &&
+                        prev.second <= offset && isBlankRange(text, prev.second, offset)
+                    ) {
+                        headings[headings.lastIndex] = Triple(prev.first, bodyStart, title)
+                    } else {
+                        headings.add(Triple(offset, bodyStart, title))
+                    }
                 }
             }
-            offset += line.length + 1
+            if (nl < 0) break
+            offset = nl + 1
         }
 
         if (headings.isEmpty()) {
@@ -92,47 +105,67 @@ object ChapterSplitter {
         val chapters: List<Chapter>,
         val progressChapter: Int,
         val progressChar: Int,
-        val changed: Boolean
+        val changed: Boolean,
+        val indexMap: IntArray = IntArray(chapters.size) { it }
     )
 
     /**
      * 兼容旧版本已经写入缓存的分章：旧版把重复标题拆成了没有正文的空章。
-     * 没有正文且后面还有章节的 chapter 视为重复标题删掉，并把保存的进度映射到新下标。
+     * 没有正文且后面还有章节的 chapter 视为重复标题删掉，并把保存的进度与章节索引映射表一起算出。
      */
     fun cleanCached(chapters: List<Chapter>, progressChapter: Int, progressChar: Int): CleanedChapters {
         if (chapters.size < 2) return CleanedChapters(chapters, progressChapter, progressChar, false)
         val out = ArrayList<Chapter>(chapters.size)
+        val indexMap = IntArray(chapters.size)
+        val dropped = BooleanArray(chapters.size)
         var changed = false
-        var mappedChapter = progressChapter
-        var mappedChar = progressChar
-        var mapped = false
         for (i in chapters.indices) {
             val c = chapters[i]
             val next = chapters.getOrNull(i + 1)
             val drop = c.end <= c.start && (next != null || out.isNotEmpty())
+            indexMap[i] = out.size
             if (drop) {
                 changed = true
-                if (i == progressChapter) {
-                    mappedChapter = out.size
-                    mappedChar = 0
-                    mapped = true
-                }
+                dropped[i] = true
                 continue
-            }
-            if (i == progressChapter) {
-                mappedChapter = out.size
-                mapped = true
             }
             out.add(if (c.index == out.size) c else c.copy(index = out.size))
         }
-        if (!changed) return CleanedChapters(chapters, progressChapter, progressChar, false)
-        if (!mapped || progressChapter >= chapters.size) {
-            mappedChapter = (out.size - 1).coerceAtLeast(0)
-            mappedChar = 0
+        if (!changed || out.isEmpty()) return CleanedChapters(chapters, progressChapter, progressChar, false)
+        for (i in indexMap.indices) {
+            indexMap[i] = indexMap[i].coerceIn(0, out.lastIndex)
         }
-        if (out.isEmpty()) return CleanedChapters(chapters, progressChapter, progressChar, false)
-        mappedChapter = mappedChapter.coerceIn(0, out.lastIndex)
-        return CleanedChapters(out, mappedChapter, mappedChar.coerceAtLeast(0), true)
+        val (mappedChapter, mappedChar) = when {
+            progressChapter < 0 -> 0 to 0
+            progressChapter >= chapters.size -> out.lastIndex to 0
+            dropped[progressChapter] -> indexMap[progressChapter] to 0
+            else -> indexMap[progressChapter] to progressChar.coerceAtLeast(0)
+        }
+        return CleanedChapters(out, mappedChapter, mappedChar, true, indexMap)
+    }
+
+    fun remapHighlights(highlights: List<Highlight>, bookId: String, indexMap: IntArray): List<Highlight> {
+        if (indexMap.isEmpty()) return highlights
+        return highlights.map { h ->
+            if (h.bookId == bookId && h.chapterIndex in indexMap.indices) {
+                val mapped = indexMap[h.chapterIndex]
+                if (mapped != h.chapterIndex) h.copy(chapterIndex = mapped) else h
+            } else {
+                h
+            }
+        }
+    }
+
+    fun remapBookmarks(bookmarks: List<Bookmark>, bookId: String, indexMap: IntArray): List<Bookmark> {
+        if (indexMap.isEmpty()) return bookmarks
+        return bookmarks.map { b ->
+            if (b.bookId == bookId && b.chapterIndex in indexMap.indices) {
+                val mapped = indexMap[b.chapterIndex]
+                if (mapped != b.chapterIndex) b.copy(chapterIndex = mapped) else b
+            } else {
+                b
+            }
+        }
     }
 
     private fun splitBySize(text: String, fallbackTitle: String): List<Chapter> {
@@ -150,6 +183,13 @@ object ChapterSplitter {
             while (start < text.length && text[start] == '\n') start++
         }
         return out.ifEmpty { listOf(Chapter(0, fallbackTitle, 0, text.length)) }
+    }
+
+    private fun isBlankRange(text: String, start: Int, end: Int): Boolean {
+        for (i in start until end) {
+            if (!text[i].isWhitespace()) return false
+        }
+        return true
     }
 
     fun newId(): String = UUID.randomUUID().toString()

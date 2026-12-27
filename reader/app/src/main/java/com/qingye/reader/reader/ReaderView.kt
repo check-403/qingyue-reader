@@ -17,19 +17,23 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.Layout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.util.LruCache
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
+import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
 import android.widget.Scroller
 import com.qingye.reader.data.Book
+import com.qingye.reader.data.BookTextSource
 import com.qingye.reader.data.Bookmark
 import com.qingye.reader.data.Chapter
 import com.qingye.reader.data.Highlight
@@ -39,6 +43,7 @@ import com.qingye.reader.data.Themes
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -71,10 +76,12 @@ class ReaderView(context: Context) : View(context) {
 
     private var callback: Callback? = null
     private var book: Book? = null
-    private var fullText: String = ""
+    private var textSource: BookTextSource = BookTextSource.fromMemory("", emptyList())
     private var chapters: List<Chapter> = emptyList()
     private var chapterIndex = 0
     private var chapterLayout: ChapterLayout? = null
+    private val layoutCache = LruCache<Int, ChapterLayout>(5)
+    private var layoutEpoch = 0
     private var pageIndex = 0
     private var settings = ReaderSettings()
     private var theme = Themes.green
@@ -98,12 +105,16 @@ class ReaderView(context: Context) : View(context) {
     private val scaledDensity: Float get() = density * resources.configuration.fontScale
     private val handler = Handler(Looper.getMainLooper())
     private val scroller = Scroller(context)
-    private val velocityTracker = VelocityTracker.obtain()
+    private var velocityTracker: VelocityTracker? = null
+
+    private fun obtainVelocityTracker(): VelocityTracker =
+        velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
 
     private val contentRect = RectF()
     private var pageHeight = 0
 
     // selection
+    private var selChapter = -1
     private var selStart = -1
     private var selEnd = -1
     private var selectionActive = false
@@ -142,13 +153,33 @@ class ReaderView(context: Context) : View(context) {
 
     // animation
     private var oldBitmap: Bitmap? = null
+    private var targetBitmap: Bitmap? = null
     private var turning = false
+    private var interactiveTurning = false
+    private var dragBoundaryNotified = false
+    private var targetChapter = 0
+    private var targetPage = 0
     private var turnFraction = 0f
     private var turnDir = 1
     private var animator: ValueAnimator? = null
     private var clockRunnable: Runnable? = null
     private var batteryLevel = -1
     private var batteryScale = 100
+    private val timeFormatter = SimpleDateFormat("HH:mm", Locale.CHINA)
+    private var cachedClockText = ""
+
+    // Reusable drawing objects to avoid per-frame allocations inside onDraw
+    private val markPath = Path()
+    private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val speakPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val selPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val turnCamera = Camera()
+    private val turnMatrix = Matrix()
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val turnShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var turnShadowWidth = 0f
+    private val batteryRect = RectF()
 
     private val footerPaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
         textSize = 11f * scaledDensity
@@ -164,12 +195,13 @@ class ReaderView(context: Context) : View(context) {
     private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private var edgeShaderHeight = 0
     private var edgeShaderWidth = 0f
+    private var edgeShaderDark: Boolean? = null
 
     fun setCallback(cb: Callback?) { callback = cb }
 
     fun load(
         book: Book,
-        text: String,
+        textSource: BookTextSource,
         chapters: List<Chapter>,
         initialChapter: Int,
         initialChar: Int,
@@ -179,10 +211,11 @@ class ReaderView(context: Context) : View(context) {
         bookmarks: List<Bookmark>
     ) {
         this.book = book
-        this.fullText = text
+        this.textSource = textSource
         this.chapters = chapters.ifEmpty {
-            listOf(Chapter(0, book.title, 0, text.length))
+            listOf(Chapter(0, book.title, 0, 0))
         }
+        invalidateLayoutCache()
         this.settings = settings
         this.theme = theme
         this.highlights = highlights
@@ -210,6 +243,7 @@ class ReaderView(context: Context) : View(context) {
     }
 
     fun applySettings(newSettings: ReaderSettings, newTheme: ReaderTheme) {
+        if (newSettings == settings && newTheme == theme) return
         val oldSettings = settings
         val needRebuild = settings.fontSize != newSettings.fontSize ||
             settings.lineSpacing != newSettings.lineSpacing ||
@@ -229,6 +263,7 @@ class ReaderView(context: Context) : View(context) {
         scrollMode = newSettings.direction == "vertical"
         if (needRebuild || oldSettings.direction != newSettings.direction) {
             val offset = currentCharOffset()
+            invalidateLayoutCache()
             // 边距与信息区开关会改变内容区尺寸，必须重算，否则改完边距版面不动
             computeContentRect()
             buildChapter(preserveOffset = offset)
@@ -237,20 +272,22 @@ class ReaderView(context: Context) : View(context) {
                 ensureNeighbors()
             }
         }
-        updateClock()
         invalidate()
     }
 
     fun setHighlights(list: List<Highlight>) {
+        if (highlights == list) return
         highlights = list
         invalidate()
     }
 
     fun setBookmarks(list: List<Bookmark>) {
+        if (bookmarks == list) return
         bookmarks = list
     }
 
     fun setSearchHits(hits: List<SearchHit>, active: SearchHit? = null) {
+        if (searchHits == hits && activeSearch == active) return
         searchHits = hits
         activeSearch = active
         invalidate()
@@ -372,6 +409,7 @@ class ReaderView(context: Context) : View(context) {
 
     fun goToChar(chapter: Int, offset: Int) {
         if (chapter !in chapters.indices) return
+        clearSelection(true)
         val wasScroll = scrollMode
         chapterIndex = chapter
         buildChapter(preserveOffset = offset)
@@ -386,14 +424,17 @@ class ReaderView(context: Context) : View(context) {
     fun selection(): SelectionInfo? = if (selectionActive) buildSelectionInfo() else null
 
     fun selectedText(): String {
-        val layout = chapterLayout ?: return ""
+        val layout = layoutForChapter(selChapter) ?: return ""
         if (!selectionActive) return ""
-        return layout.body.substring(selStart.coerceIn(0, layout.body.length), selEnd.coerceIn(0, layout.body.length))
+        val s = selStart.coerceIn(0, layout.body.length)
+        val e = selEnd.coerceIn(s, layout.body.length)
+        return layout.body.substring(s, e)
     }
 
     fun clearSelection(notify: Boolean = true) {
         val had = selectionActive
         selectionActive = false
+        selChapter = -1
         selStart = -1
         selEnd = -1
         handleDrag = 0
@@ -465,41 +506,118 @@ class ReaderView(context: Context) : View(context) {
         invalidate()
     }
 
+    private fun invalidateLayoutCache() {
+        layoutEpoch++
+        layoutCache.evictAll()
+    }
+
     private fun buildChapter(preserveOffset: Int) {
         lastPreservedOffset = preserveOffset.coerceAtLeast(0)
         val built = layoutFor(chapterIndex) ?: return
         chapterLayout = built
         pageIndex = built.pageIndexForOffset(preserveOffset)
         maxScroll = (built.layout.height - pageHeight).coerceAtLeast(0)
-        // 版式或章节变了，相邻章缓存全部失效
+        // 版式或章节变了，相邻章引用失效（已缓存的会由 ensureNeighbors 直接命中）
         aboveLayout = null
         belowLayout = null
         ensureNeighbors()
+        if (!scrollMode) prelayoutAdjacentPages()
     }
 
-    /** 单独排版某一章，不改变当前状态；用于滚动模式的相邻章预排版 */
+    /** 单独排版某一章，优先走 LRU 缓存；不改变当前显示状态 */
     private fun layoutFor(index: Int): ChapterLayout? {
-        val chapter = chapters.getOrNull(index) ?: return null
-        val start = chapter.start.coerceIn(0, fullText.length)
-        val end = chapter.end.coerceIn(start, fullText.length)
+        if (index !in chapters.indices) return null
+        layoutCache.get(index)?.let { return it }
+        val chapter = chapters[index]
         val w = contentRect.width().toInt()
         val h = pageHeight
         if (w <= 0 || h <= 0) return null
-        return ChapterLayout.build(
-            chapter, fullText.substring(start, end), w, h, settings, theme, density, scaledDensity
+        val built = ChapterLayout.build(
+            chapter, textSource.chapterText(index), w, h, settings, theme, density, scaledDensity
         )
+        layoutCache.put(index, built)
+        return built
+    }
+
+    private fun prelayoutAsync(index: Int, forNeighbor: Int) {
+        if (index !in chapters.indices) return
+        val cached = layoutCache.get(index)
+        if (cached != null) {
+            if (forNeighbor == -1 && aboveLayout == null && chapterIndex - 1 == index) {
+                aboveLayout = cached
+                invalidate()
+            } else if (forNeighbor == 1 && belowLayout == null && chapterIndex + 1 == index) {
+                belowLayout = cached
+                invalidate()
+            }
+            return
+        }
+        val w = contentRect.width().toInt()
+        val h = pageHeight
+        if (w <= 0 || h <= 0) return
+        val epoch = layoutEpoch
+        val chapter = chapters[index]
+        val sourceSnapshot = textSource
+        val settingsSnapshot = settings
+        val themeSnapshot = theme
+        val d = density
+        val sd = scaledDensity
+        layoutExecutor.execute {
+            if (layoutEpoch != epoch) return@execute
+            val body = sourceSnapshot.chapterText(index)
+            val built = ChapterLayout.build(chapter, body, w, h, settingsSnapshot, themeSnapshot, d, sd)
+            handler.post {
+                if (layoutEpoch != epoch) return@post
+                layoutCache.put(index, built)
+                if (scrollMode) {
+                    if (forNeighbor == -1 && aboveLayout == null && chapterIndex - 1 == index) {
+                        aboveLayout = built
+                        invalidate()
+                    } else if (forNeighbor == 1 && belowLayout == null && chapterIndex + 1 == index) {
+                        belowLayout = built
+                        invalidate()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun prelayoutAdjacentPages() {
+        val layout = chapterLayout ?: return
+        if (pageIndex == 0 && chapterIndex > 0) {
+            prelayoutAsync(chapterIndex - 1, 0)
+        }
+        if (pageIndex >= layout.pages.lastIndex && chapterIndex < chapters.lastIndex) {
+            prelayoutAsync(chapterIndex + 1, 0)
+        }
     }
 
     private fun ensureNeighbors() {
         if (!scrollMode || chapterLayout == null) return
         val curH = chapterLayout!!.layout.height
         if (aboveLayout == null && chapterIndex > 0 && scrollY < pageHeight * 1.5f) {
-            aboveLayout = layoutFor(chapterIndex - 1)
+            val prevIdx = chapterIndex - 1
+            val cached = layoutCache.get(prevIdx)
+            if (cached != null) {
+                aboveLayout = cached
+            } else if (scrollY <= pageHeight * 0.25f) {
+                aboveLayout = layoutFor(prevIdx)
+            } else {
+                prelayoutAsync(prevIdx, -1)
+            }
         }
         if (belowLayout == null && chapterIndex < chapters.lastIndex &&
             scrollY > curH - pageHeight * 2.5f
         ) {
-            belowLayout = layoutFor(chapterIndex + 1)
+            val nextIdx = chapterIndex + 1
+            val cached = layoutCache.get(nextIdx)
+            if (cached != null) {
+                belowLayout = cached
+            } else if (scrollY >= curH - pageHeight * 1.25f) {
+                belowLayout = layoutFor(nextIdx)
+            } else {
+                prelayoutAsync(nextIdx, 1)
+            }
         }
     }
 
@@ -604,6 +722,7 @@ class ReaderView(context: Context) : View(context) {
 
     private fun goChapter(index: Int, charOffset: Int, animate: Boolean) {
         scroller.forceFinished(true)
+        clearSelection(true)
         if (index !in chapters.indices) {
             callback?.onMessage(if (index < 0) "已经是第一页" else "已经是最后一页")
             return
@@ -621,41 +740,54 @@ class ReaderView(context: Context) : View(context) {
         val dir = if (index > chapterIndex || (index == chapterIndex)) 1 else -1
         val old = if (animate) renderBitmap() else null
         chapterIndex = index
-        val targetOffset = if (charOffset == Int.MAX_VALUE) {
-            buildChapter(preserveOffset = Int.MAX_VALUE)
-            val l = chapterLayout
-            if (l != null) (l.pages.lastOrNull()?.startOffset ?: 0) else 0
-        } else charOffset
-        buildChapter(preserveOffset = targetOffset.coerceAtLeast(0))
-        if (charOffset == Int.MAX_VALUE) pageIndex = (chapterLayout?.pages?.lastIndex ?: 0)
+        buildChapter(preserveOffset = charOffset.coerceAtLeast(0))
+        if (charOffset == Int.MAX_VALUE) {
+            pageIndex = (chapterLayout?.pages?.lastIndex ?: 0)
+            lastPreservedOffset = chapterLayout?.pages?.lastOrNull()?.startOffset ?: 0
+        }
         notifyProgress(true)
         if (old != null && settings.pageTurn != "none") {
-            startTurnAnimation(old, dir)
+            targetBitmap?.recycle()
+            targetBitmap = renderBitmap()
+            startTurnAnimation(old, dir, commitTarget = false)
         } else {
             old?.recycle()
             invalidate()
+        }
+        prelayoutAdjacentPages()
+    }
+
+    private fun resolveTurnTarget(dir: Int): Pair<Int, Int>? {
+        val layout = chapterLayout ?: return null
+        return if (dir > 0) {
+            if (pageIndex + 1 < layout.pages.size) {
+                chapterIndex to (pageIndex + 1)
+            } else if (chapterIndex + 1 < chapters.size) {
+                (chapterIndex + 1) to 0
+            } else null
+        } else {
+            if (pageIndex > 0) {
+                chapterIndex to (pageIndex - 1)
+            } else if (chapterIndex - 1 >= 0) {
+                val prevLayout = layoutFor(chapterIndex - 1) ?: return null
+                (chapterIndex - 1) to prevLayout.pages.lastIndex
+            } else null
         }
     }
 
     private fun turn(dir: Int, animate: Boolean) {
         if (turning) return
-        val layout = chapterLayout ?: return
-        if (dir > 0) {
-            if (pageIndex + 1 < layout.pages.size) {
-                startSimpleTurn(pageIndex + 1, dir, animate)
-            } else if (chapterIndex + 1 < chapters.size) {
-                goChapter(chapterIndex + 1, 0, animate)
-            } else {
-                callback?.onMessage("已经是最后一页")
-            }
+        clearSelection(true)
+        val target = resolveTurnTarget(dir)
+        if (target == null) {
+            callback?.onMessage(if (dir > 0) "已经是最后一页" else "已经是第一页")
+            return
+        }
+        val (destCh, destPage) = target
+        if (destCh != chapterIndex) {
+            goChapter(destCh, if (dir > 0) 0 else Int.MAX_VALUE, animate)
         } else {
-            if (pageIndex > 0) {
-                startSimpleTurn(pageIndex - 1, dir, animate)
-            } else if (chapterIndex - 1 >= 0) {
-                goChapter(chapterIndex - 1, Int.MAX_VALUE, animate)
-            } else {
-                callback?.onMessage("已经是第一页")
-            }
+            startSimpleTurn(destPage, dir, animate)
         }
     }
 
@@ -663,32 +795,120 @@ class ReaderView(context: Context) : View(context) {
         val old = if (animate && settings.pageTurn != "none") renderBitmap() else null
         pageIndex = newPage
         notifyProgress(true)
-        if (old != null) startTurnAnimation(old, dir) else {
+        prelayoutAdjacentPages()
+        if (old != null) {
+            targetBitmap?.recycle()
+            targetBitmap = renderBitmap()
+            startTurnAnimation(old, dir, commitTarget = false)
+        } else {
             old?.recycle()
             invalidate()
         }
     }
 
-    private fun renderBitmap(): Bitmap? {
+    private fun renderBitmap(): Bitmap? = renderSnapshotFor(chapterIndex, pageIndex)
+
+    private fun renderSnapshotFor(chIdx: Int, pageIdx: Int): Bitmap? {
         if (width <= 0 || height <= 0) return null
+        val layout = layoutFor(chIdx) ?: return null
+        val safePage = pageIdx.coerceIn(0, layout.pages.lastIndex)
         return runCatching {
             val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val c = Canvas(bmp)
             c.drawColor(theme.bg)
-            drawContent(c, 0f, 0f)
+            drawPageContentFor(c, layout, chIdx, safePage)
+            if (settings.pageEdgeShadow) drawEdgeShade(c)
+            if (!menuVisible && (settings.showHeader || settings.showFooter)) {
+                drawFooterFor(c, chIdx, layout, safePage)
+            }
             bmp
         }.getOrNull()
     }
 
-    private fun startTurnAnimation(old: Bitmap, dir: Int) {
+    private fun beginInteractiveTurn(dir: Int): Boolean {
+        val target = resolveTurnTarget(dir)
+        if (target == null) {
+            if (!dragBoundaryNotified) {
+                dragBoundaryNotified = true
+                callback?.onMessage(if (dir > 0) "已经是最后一页" else "已经是第一页")
+            }
+            return false
+        }
+        val (destCh, destPage) = target
+        val old = renderBitmap() ?: return false
+        val dest = renderSnapshotFor(destCh, destPage)
+        if (dest == null) {
+            old.recycle()
+            return false
+        }
+        animator?.cancel()
+        oldBitmap?.recycle()
+        targetBitmap?.recycle()
+        oldBitmap = old
+        targetBitmap = dest
+        targetChapter = destCh
+        targetPage = destPage
+        turnDir = dir
+        turnFraction = 0f
+        turning = true
+        interactiveTurning = true
+        return true
+    }
+
+    private fun finishInteractiveTurn(commit: Boolean) {
+        interactiveTurning = false
+        val start = turnFraction
+        val end = if (commit) 1f else 0f
+        val duration = (abs(end - start) * 260f).toLong().coerceIn(90L, 260L)
+        animator?.cancel()
+        val a = ValueAnimator.ofFloat(start, end).apply {
+            this.duration = duration
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener {
+                turnFraction = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                private var canceled = false
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    canceled = true
+                }
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (!canceled && commit) {
+                        val destLayout = layoutFor(targetChapter)
+                        if (destLayout != null) {
+                            chapterIndex = targetChapter
+                            chapterLayout = destLayout
+                            pageIndex = targetPage.coerceIn(0, destLayout.pages.lastIndex)
+                            lastPreservedOffset = destLayout.pages.getOrNull(pageIndex)?.startOffset ?: 0
+                            notifyProgress(true)
+                            prelayoutAdjacentPages()
+                        }
+                    }
+                    turning = false
+                    turnFraction = 0f
+                    oldBitmap?.recycle()
+                    oldBitmap = null
+                    targetBitmap?.recycle()
+                    targetBitmap = null
+                    invalidate()
+                }
+            })
+        }
+        animator = a
+        a.start()
+    }
+
+    private fun startTurnAnimation(old: Bitmap, dir: Int, commitTarget: Boolean = false) {
         animator?.cancel()
         oldBitmap?.recycle()
         oldBitmap = old
         turning = true
+        interactiveTurning = false
         turnFraction = 0f
         turnDir = dir
         val a = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 300L
+            duration = 280L
             interpolator = DecelerateInterpolator(1.6f)
             addUpdateListener {
                 turnFraction = it.animatedValue as Float
@@ -696,10 +916,22 @@ class ReaderView(context: Context) : View(context) {
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (commitTarget) {
+                        val destLayout = layoutFor(targetChapter)
+                        if (destLayout != null) {
+                            chapterIndex = targetChapter
+                            chapterLayout = destLayout
+                            pageIndex = targetPage.coerceIn(0, destLayout.pages.lastIndex)
+                            notifyProgress(true)
+                            prelayoutAdjacentPages()
+                        }
+                    }
                     turning = false
                     turnFraction = 0f
                     oldBitmap?.recycle()
                     oldBitmap = null
+                    targetBitmap?.recycle()
+                    targetBitmap = null
                     invalidate()
                 }
             })
@@ -712,6 +944,7 @@ class ReaderView(context: Context) : View(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         val firstLayout = chapterLayout == null
         val oldOffset = if (chapterLayout != null) currentCharOffset() else 0
+        if (w != oldw || h != oldh) invalidateLayoutCache()
         computeContentRect()
         val offsetToRestore = if (chapterLayout != null) oldOffset else lastPreservedOffset
         if (dataLoaded) {
@@ -727,9 +960,35 @@ class ReaderView(context: Context) : View(context) {
         }
     }
 
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        val result = super.onApplyWindowInsets(insets)
+        if (width > 0 && height > 0) {
+            val prevTop = contentRect.top
+            computeContentRect()
+            if (dataLoaded && abs(contentRect.top - prevTop) > 0.5f) {
+                val offsetToRestore = if (chapterLayout != null) currentCharOffset() else lastPreservedOffset
+                invalidateLayoutCache()
+                buildChapter(preserveOffset = offsetToRestore)
+                if (scrollMode) {
+                    scrollY = lineTopForOffset(offsetToRestore).toFloat().coerceIn(0f, maxScroll.toFloat())
+                    ensureNeighbors()
+                }
+                invalidate()
+            }
+        }
+        return result
+    }
+
     private fun computeContentRect() {
         val margin = settings.marginHorizontal * density
-        val topReserve = if (settings.showHeader) 64f * density + settings.marginTop * density else settings.marginTop * density
+        val cutoutTop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && settings.fullscreen) {
+            (rootWindowInsets?.displayCutout?.safeInsetTop ?: 0).toFloat()
+        } else 0f
+        val topReserve = max(
+            cutoutTop + settings.marginTop * density,
+            if (settings.showHeader) max(cutoutTop + 26f * density, 64f * density) + settings.marginTop * density
+            else settings.marginTop * density
+        )
         val bottomReserve = if (settings.showFooter) 24f * density + settings.marginBottom * density else settings.marginBottom * density
         contentRect.set(
             margin,
@@ -740,6 +999,12 @@ class ReaderView(context: Context) : View(context) {
         pageHeight = contentRect.height().toInt().coerceAtLeast(1)
     }
 
+    private fun drawPageFrame(canvas: Canvas) {
+        drawContent(canvas, 0f, 0f)
+        if (settings.pageEdgeShadow) drawEdgeShade(canvas)
+        if (!menuVisible && (settings.showHeader || settings.showFooter)) drawFooter(canvas)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.drawColor(theme.bg)
@@ -747,9 +1012,7 @@ class ReaderView(context: Context) : View(context) {
             drawTurn(canvas)
             return
         }
-        drawContent(canvas, 0f, 0f)
-        if (settings.pageEdgeShadow) drawEdgeShade(canvas)
-        if (!menuVisible && (settings.showHeader || settings.showFooter)) drawFooter(canvas)
+        drawPageFrame(canvas)
         if (selectionActive) drawSelection(canvas)
     }
 
@@ -758,7 +1021,7 @@ class ReaderView(context: Context) : View(context) {
         // 铺满全高，否则上下留出生硬的截断边，看起来像色块而非纸张弯折。
         val shadeWidth = contentRect.left.coerceIn(0f, 28f * density)
         if (shadeWidth < 1f) return
-        if (edgePaint.shader == null || edgeShaderHeight != height || edgeShaderWidth != shadeWidth) {
+        if (edgePaint.shader == null || edgeShaderHeight != height || edgeShaderWidth != shadeWidth || edgeShaderDark != theme.isDark) {
             val dark = if (theme.isDark) 0x50000000 else 0x2A000000
             edgePaint.shader = LinearGradient(
                 0f, 0f, shadeWidth, 0f,
@@ -768,6 +1031,7 @@ class ReaderView(context: Context) : View(context) {
             )
             edgeShaderHeight = height
             edgeShaderWidth = shadeWidth
+            edgeShaderDark = theme.isDark
         }
         canvas.drawRect(0f, 0f, shadeWidth, height.toFloat(), edgePaint)
     }
@@ -814,6 +1078,23 @@ class ReaderView(context: Context) : View(context) {
         canvas.restore()
     }
 
+    private fun drawPageContentFor(canvas: Canvas, layout: ChapterLayout, chIdx: Int, pageIdx: Int) {
+        val page = layout.pages.getOrNull(pageIdx) ?: return
+        canvas.save()
+        canvas.clipRect(contentRect)
+        val pageBottomInView = contentRect.top + (page.bottom - page.top)
+        canvas.clipRect(
+            contentRect.left,
+            contentRect.top,
+            contentRect.right,
+            min(pageBottomInView, contentRect.bottom)
+        )
+        canvas.translate(contentRect.left, contentRect.top - page.top)
+        drawMarks(canvas, layout, chIdx)
+        layout.layout.draw(canvas)
+        canvas.restore()
+    }
+
     /**
      * 朗读底色按「行」画，不用 getSelectionPath：
      * 段末插入的间距空行会让 layoutOffset(end) 越过段界，把下一段的开头一起染上。
@@ -825,9 +1106,7 @@ class ReaderView(context: Context) : View(context) {
         val s = layout.layoutOffset(speakStart)
         val e = layout.layoutOffset((speakEnd - 1).coerceAtLeast(speakStart))
         if (e < s) return
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (theme.isDark) 0x4482B1FF else 0x332F6FEB
-        }
+        speakPaint.color = if (theme.isDark) 0x4482B1FF else 0x332F6FEB
         val first = text.getLineForOffset(s)
         val last = text.getLineForOffset(e)
         for (line in first..last) {
@@ -836,13 +1115,12 @@ class ReaderView(context: Context) : View(context) {
                 text.getLineTop(line).toFloat(),
                 text.getLineRight(line),
                 text.getLineBottom(line).toFloat(),
-                paint
+                speakPaint
             )
         }
     }
 
     private fun drawMarks(canvas: Canvas, layout: ChapterLayout, chapterIdx: Int) {
-        val path = Path()
         // 朗读中的句子：底色带。先画，让划线/搜索命中仍压在上面
         if (chapterIdx == speakChapter && speakEnd > speakStart) {
             drawSpeakingBand(canvas, layout)
@@ -850,111 +1128,137 @@ class ReaderView(context: Context) : View(context) {
         for (h in highlights) {
             if (h.chapterIndex != chapterIdx) continue
             val s = layout.layoutOffset(h.start)
-            val e = layout.layoutOffset(h.end)
+            val e = if (h.end > h.start) {
+                (layout.layoutOffset(h.end - 1) + 1).coerceAtMost(layout.layout.text.length)
+            } else s
             if (e <= s) continue
-            path.reset()
-            layout.layout.getSelectionPath(s, e, path)
+            markPath.reset()
+            layout.layout.getSelectionPath(s, e, markPath)
             val base = Themes.highlightColors.getOrElse(h.color) { Themes.highlightColors[0] }
-            val color = if (theme.isDark) (base and 0x00FFFFFF) or 0x40000000 else base
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
-            canvas.drawPath(path, p)
+            markPaint.color = if (theme.isDark) (base and 0x00FFFFFF) or 0x40000000 else base
+            canvas.drawPath(markPath, markPaint)
         }
         for (hit in searchHits) {
             if (hit.chapterIndex != chapterIdx) continue
             val s = layout.layoutOffset(hit.start)
-            val e = layout.layoutOffset(hit.end)
+            val e = if (hit.end > hit.start) {
+                (layout.layoutOffset(hit.end - 1) + 1).coerceAtMost(layout.layout.text.length)
+            } else s
             if (e <= s) continue
-            path.reset()
-            layout.layout.getSelectionPath(s, e, path)
+            markPath.reset()
+            layout.layout.getSelectionPath(s, e, markPath)
             val isActive = activeSearch != null && activeSearch!!.chapterIndex == hit.chapterIndex &&
                 activeSearch!!.start == hit.start && activeSearch!!.end == hit.end
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (isActive) 0x99FFB74D.toInt() else 0x55FFE082
-            }
-            canvas.drawPath(path, p)
+            markPaint.color = if (isActive) 0x99FFB74D.toInt() else 0x55FFE082
+            canvas.drawPath(markPath, markPaint)
         }
     }
 
     private fun drawTurn(canvas: Canvas) {
         val old = oldBitmap ?: return
+        val dest = targetBitmap
         val f = turnFraction
         val w = width.toFloat()
+
+        fun drawDest() {
+            if (dest != null) canvas.drawBitmap(dest, 0f, 0f, null) else drawPageFrame(canvas)
+        }
+
         when (settings.pageTurn) {
             "slide" -> {
                 if (turnDir > 0) {
-                    canvas.save(); canvas.translate((1f - f) * w, 0f); drawContent(canvas, 0f, 0f); canvas.restore()
+                    canvas.save(); canvas.translate((1f - f) * w, 0f); drawDest(); canvas.restore()
                     canvas.save(); canvas.translate(-f * w, 0f); canvas.drawBitmap(old, 0f, 0f, null); canvas.restore()
                 } else {
                     canvas.save(); canvas.translate(f * w, 0f); canvas.drawBitmap(old, 0f, 0f, null); canvas.restore()
-                    canvas.save(); canvas.translate(-(1f - f) * w, 0f); drawContent(canvas, 0f, 0f); canvas.restore()
+                    canvas.save(); canvas.translate(-(1f - f) * w, 0f); drawDest(); canvas.restore()
                 }
             }
             "cover" -> {
                 if (turnDir > 0) {
-                    drawContent(canvas, 0f, 0f)
+                    drawDest()
                     canvas.save(); canvas.translate(-f * w, 0f); canvas.drawBitmap(old, 0f, 0f, null); canvas.restore()
                     drawEdgeShadow(canvas, w - f * w, f)
                 } else {
                     canvas.drawBitmap(old, 0f, 0f, null)
-                    canvas.save(); canvas.translate(-(1f - f) * w, 0f); drawContent(canvas, 0f, 0f); canvas.restore()
-                    drawEdgeShadow(canvas, (1f - f) * w, 1f - f)
+                    canvas.save(); canvas.translate(-(1f - f) * w, 0f); drawDest(); canvas.restore()
+                    drawEdgeShadow(canvas, f * w, 1f - f)
                 }
             }
             else -> {
-                // 仿真：3D 翻页
+                // 仿真：3D 翻页（向前翻绕左侧书脊向左翻开，向后翻把目标页从左侧翻回）
                 if (turnDir > 0) {
-                    drawContent(canvas, 0f, 0f)
-                    drawRotatedPage(canvas, old, -f * 82f, pivotAtRight = true)
-                    drawEdgeShadow(canvas, w * (1f - f * 0.15f), f * 0.7f)
+                    drawDest()
+                    drawRotatedPage(canvas, old, -f * 82f, pivotAtRight = false)
+                    drawEdgeShadow(canvas, w * (1f - f), f * 0.7f)
                 } else {
-                    drawContent(canvas, 0f, 0f)
-                    drawRotatedPage(canvas, old, f * 82f, pivotAtRight = false)
-                    drawEdgeShadow(canvas, w * f * 0.9f, (1f - f) * 0.7f)
+                    canvas.drawBitmap(old, 0f, 0f, null)
+                    if (dest != null) {
+                        drawRotatedPage(canvas, dest, -(1f - f) * 82f, pivotAtRight = false)
+                    } else {
+                        drawDest()
+                    }
+                    drawEdgeShadow(canvas, w * f, (1f - f) * 0.7f)
                 }
             }
         }
     }
 
     private fun drawRotatedPage(canvas: Canvas, bmp: Bitmap, angle: Float, pivotAtRight: Boolean) {
-        val camera = Camera()
-        val matrix = Matrix()
         val pivotX = if (pivotAtRight) width.toFloat() else 0f
         val pivotY = height / 2f
-        camera.save()
-        camera.translate(0f, 0f, -6f * density)
-        camera.rotateY(angle)
-        camera.getMatrix(matrix)
-        camera.restore()
-        matrix.preTranslate(-pivotX, -pivotY)
-        matrix.postTranslate(pivotX, pivotY)
-        val p = Paint(Paint.FILTER_BITMAP_FLAG)
+        turnCamera.save()
+        turnCamera.translate(0f, 0f, -6f * density)
+        turnCamera.rotateY(angle)
+        turnCamera.getMatrix(turnMatrix)
+        turnCamera.restore()
+        turnMatrix.preTranslate(-pivotX, -pivotY)
+        turnMatrix.postTranslate(pivotX, pivotY)
         canvas.save()
-        canvas.clipRect(contentRect)
-        canvas.drawBitmap(bmp, matrix, p)
+        canvas.drawBitmap(bmp, turnMatrix, bitmapPaint)
         canvas.restore()
     }
-
 
     private fun drawEdgeShadow(canvas: Canvas, x: Float, alpha: Float) {
         if (alpha <= 0f) return
         val widthPx = 26f * density
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.shader = LinearGradient(
-            x, 0f, x + widthPx, 0f,
-            intArrayOf(0x44000000, 0x00000000),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        paint.alpha = (alpha.coerceIn(0f, 1f) * 255).toInt()
-        canvas.drawRect(x, contentRect.top, x + widthPx, contentRect.bottom, paint)
+        if (turnShadowPaint.shader == null || turnShadowWidth != widthPx) {
+            turnShadowPaint.shader = LinearGradient(
+                0f, 0f, widthPx, 0f,
+                intArrayOf(0x44000000, 0x00000000),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            turnShadowWidth = widthPx
+        }
+        turnShadowPaint.alpha = (alpha.coerceIn(0f, 1f) * 255).toInt()
+        canvas.save()
+        canvas.translate(x, 0f)
+        canvas.drawRect(0f, contentRect.top, widthPx, contentRect.bottom, turnShadowPaint)
+        canvas.restore()
     }
 
     private fun drawFooter(canvas: Canvas) {
+        val title = currentChapterTitle()
+        val pct = if (settings.progressMode == "chapter") chapterPercent() else currentPercent()
+        drawFooterWith(canvas, title, pct)
+    }
+
+    private fun drawFooterFor(canvas: Canvas, chIdx: Int, layout: ChapterLayout, pageIdx: Int) {
+        val title = layout.chapter.title.ifBlank { chapters.getOrNull(chIdx)?.title ?: "" }
+        val offset = layout.pages.getOrNull(pageIdx)?.startOffset ?: 0
+        val pct = if (settings.progressMode == "chapter") {
+            if (layout.body.isEmpty()) 0f else (offset.toFloat() / layout.body.length).coerceIn(0f, 1f)
+        } else {
+            ((chapterPrefixChars.getOrElse(chIdx) { 0 } + offset).toFloat() / totalChars).coerceIn(0f, 1f)
+        }
+        drawFooterWith(canvas, title, pct)
+    }
+
+    private fun drawFooterWith(canvas: Canvas, title: String, pct: Float) {
+        footerPaint.color = theme.text
         footerPaint.alpha = 150
         if (settings.showHeader) {
-            // 页眉跟着「视口顶部所在章」走：滚动跨章换布局的瞬间两者可能差一帧，
-            // currentChapterTitle() 已按滚动坐标判断，不会再滞后一章。
-            val title = currentChapterTitle()
             val topBaseline = contentRect.top - 6f * density
             val ellipsized = TextUtils.ellipsize(title, footerPaint, width - 2 * contentRect.left, TextUtils.TruncateAt.END)
             canvas.drawText(ellipsized, 0, ellipsized.length, contentRect.left, topBaseline, footerPaint)
@@ -962,10 +1266,9 @@ class ReaderView(context: Context) : View(context) {
         if (!settings.showFooter) return
 
         val bottomBaseline = height - 10f * density
-        val pct = if (settings.progressMode == "chapter") chapterPercent() else currentPercent()
         canvas.drawText(String.format(Locale.CHINA, "%.2f%%", pct * 100f), contentRect.left, bottomBaseline, footerPaint)
 
-        val time = SimpleDateFormat("HH:mm", Locale.CHINA).format(Date())
+        val time = cachedClockText.ifEmpty { timeFormatter.format(Date()).also { cachedClockText = it } }
         val timeWidth = footerPaint.measureText(time)
         val timeX = width - contentRect.left - timeWidth
         canvas.drawText(time, timeX, bottomBaseline, footerPaint)
@@ -979,8 +1282,8 @@ class ReaderView(context: Context) : View(context) {
         batteryPaint.alpha = 150
         batteryFill.color = theme.text
         batteryFill.alpha = 150
-        val r = RectF(x, y, x + w, y + h)
-        canvas.drawRoundRect(r, 2f * density, 2f * density, batteryPaint)
+        batteryRect.set(x, y, x + w, y + h)
+        canvas.drawRoundRect(batteryRect, 2f * density, 2f * density, batteryPaint)
         canvas.drawRect(x + w, y + h * 0.3f, x + w + 2f * density, y + h * 0.7f, batteryFill)
         val level = if (batteryLevel >= 0 && batteryScale > 0) batteryLevel.toFloat() / batteryScale else 1f
         val inset = 1.6f * density
@@ -990,56 +1293,102 @@ class ReaderView(context: Context) : View(context) {
         }
     }
 
+    private fun layoutForChapter(idx: Int): ChapterLayout? = when (idx) {
+        chapterIndex -> chapterLayout
+        chapterIndex - 1 -> aboveLayout
+        chapterIndex + 1 -> belowLayout
+        else -> null
+    }
+
+    private fun segmentOriginY(idx: Int): Float? {
+        val cur = chapterLayout ?: return null
+        return if (!scrollMode) {
+            if (idx == chapterIndex) contentRect.top - (cur.pages.getOrNull(pageIndex)?.top ?: 0) else null
+        } else {
+            when (idx) {
+                chapterIndex -> contentRect.top - scrollY
+                chapterIndex - 1 -> {
+                    val above = aboveLayout ?: return null
+                    contentRect.top - scrollY - above.layout.height
+                }
+                chapterIndex + 1 -> {
+                    if (belowLayout == null) return null
+                    contentRect.top + cur.layout.height - scrollY
+                }
+                else -> null
+            }
+        }
+    }
+
+    private fun resolveSegmentAtY(viewY: Float): Triple<Int, ChapterLayout, Float>? {
+        val cur = chapterLayout ?: return null
+        if (!scrollMode) {
+            val top = cur.pages.getOrNull(pageIndex)?.top ?: 0
+            return Triple(chapterIndex, cur, viewY - contentRect.top + top)
+        }
+        val relY = viewY - contentRect.top + scrollY
+        if (relY < 0f) {
+            val above = aboveLayout ?: return Triple(chapterIndex, cur, 0f)
+            return Triple(chapterIndex - 1, above, (relY + above.layout.height).coerceIn(0f, above.layout.height.toFloat()))
+        }
+        if (relY >= cur.layout.height) {
+            val below = belowLayout ?: return Triple(chapterIndex, cur, relY.coerceIn(0f, cur.layout.height.toFloat()))
+            return Triple(chapterIndex + 1, below, (relY - cur.layout.height).coerceIn(0f, below.layout.height.toFloat()))
+        }
+        return Triple(chapterIndex, cur, relY)
+    }
+
     private fun drawSelection(canvas: Canvas) {
-        val layout = chapterLayout ?: return
+        val layout = layoutForChapter(selChapter) ?: return
+        val originY = segmentOriginY(selChapter) ?: return
         if (selStart < 0 || selEnd <= selStart) return
-        val s = layout.layoutOffset(selStart)
-        val e = layout.layoutOffset(selEnd)
-        val path = Path()
-        layout.layout.getSelectionPath(s, e, path)
+        val clampedStart = selStart.coerceIn(0, layout.body.length)
+        val clampedEnd = selEnd.coerceIn(clampedStart, layout.body.length)
+        if (clampedEnd <= clampedStart) return
+        val s = layout.layoutOffset(clampedStart)
+        val e = (layout.layoutOffset(clampedEnd - 1) + 1).coerceAtMost(layout.layout.text.length)
+        markPath.reset()
+        layout.layout.getSelectionPath(s, e, markPath)
         canvas.save()
         canvas.clipRect(contentRect)
-        canvas.translate(contentRect.left, contentRect.top - currentPageTop())
-        canvas.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x553F6B58
-        })
+        canvas.translate(contentRect.left, originY)
+        selPaint.color = (theme.accent and 0x00FFFFFF) or 0x55000000
+        canvas.drawPath(markPath, selPaint)
         canvas.restore()
 
-        val accent = 0xFF3F6B58.toInt()
+        val accent = theme.accent
         val startLine = layout.layout.getLineForOffset(s)
         val endLine = layout.layout.getLineForOffset(e)
-        android.util.Log.d("QY-SEL", "draw s=$s e=$e lines=$startLine/$endLine x=${layout.layout.getPrimaryHorizontal(s)}/${layout.layout.getPrimaryHorizontal(e)} sel=$selStart/$selEnd")
         val sx = contentRect.left + layout.layout.getPrimaryHorizontal(s)
-        val sy = contentRect.top - currentPageTop() + layout.layout.getLineBottom(startLine)
+        val sy = originY + layout.layout.getLineBottom(startLine)
         val ex = contentRect.left + layout.layout.getPrimaryHorizontal(e)
-        val ey = contentRect.top - currentPageTop() + layout.layout.getLineBottom(endLine)
+        val ey = originY + layout.layout.getLineBottom(endLine)
         drawHandle(canvas, sx, sy, accent)
         drawHandle(canvas, ex, ey, accent)
     }
 
     private fun drawHandle(canvas: Canvas, x: Float, y: Float, color: Int) {
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
-        canvas.drawCircle(x, y, 7f * density, paint)
-        paint.color = Color.WHITE
-        canvas.drawCircle(x, y, 2.6f * density, paint)
-    }
-
-    private fun currentPageTop(): Int {
-        val layout = chapterLayout ?: return 0
-        return if (scrollMode) scrollY.toInt() else layout.pages.getOrNull(pageIndex)?.top ?: 0
+        handlePaint.color = color
+        canvas.drawCircle(x, y, 7f * density, handlePaint)
+        handlePaint.color = Color.WHITE
+        canvas.drawCircle(x, y, 2.6f * density, handlePaint)
     }
 
     private fun buildSelectionInfo(): SelectionInfo? {
-        val layout = chapterLayout ?: return null
+        val layout = layoutForChapter(selChapter) ?: return null
+        val originY = segmentOriginY(selChapter) ?: return null
         if (selStart < 0 || selEnd <= selStart) return null
-        val text = layout.body.substring(selStart, selEnd).trim()
+        val sIdx = selStart.coerceIn(0, layout.body.length)
+        val eIdx = selEnd.coerceIn(sIdx, layout.body.length)
+        if (eIdx <= sIdx) return null
+        val text = layout.body.substring(sIdx, eIdx).trim()
         if (text.isBlank()) return null
-        val s = layout.layoutOffset(selStart)
+        val s = layout.layoutOffset(sIdx)
         val line = layout.layout.getLineForOffset(s)
         val x = contentRect.left + layout.layout.getPrimaryHorizontal(s)
-        val top = contentRect.top - currentPageTop() + layout.layout.getLineTop(line)
-        val bottom = contentRect.top - currentPageTop() + layout.layout.getLineBottom(line)
-        return SelectionInfo(text, chapterIndex, selStart, selEnd, RectF(x, top, x + 1f, bottom))
+        val top = originY + layout.layout.getLineTop(line)
+        val bottom = originY + layout.layout.getLineBottom(line)
+        return SelectionInfo(text, selChapter, sIdx, eIdx, RectF(x, top, x + 1f, bottom))
     }
 
     private fun notifySelection() {
@@ -1047,18 +1396,20 @@ class ReaderView(context: Context) : View(context) {
     }
 
     private fun selectAt(x: Float, y: Float) {
-        val layout = chapterLayout ?: return
-        val ly = y - contentRect.top + currentPageTop()
+        val (segIdx, layout, ly) = resolveSegmentAtY(y) ?: return
         val line = layout.layout.getLineForVertical(ly.toInt().coerceAtLeast(0))
         val lx = (x - contentRect.left).coerceAtLeast(0f)
         val lo = layout.layout.getOffsetForHorizontal(line, lx)
-        if (lo < layout.titlePrefixLength) return
+        if (lo < layout.titlePrefixLength || layout.body.isEmpty()) return
         var offset = layout.bodyOffset(lo)
         if (offset >= layout.body.length) offset = (layout.body.length - 1).coerceAtLeast(0)
-        // clamp to visible page
+        // clamp to visible portion of this chapter
         val page = if (scrollMode) {
-            val topLine = layout.layout.getLineForVertical(scrollY.toInt().coerceAtLeast(0))
-            val bottomLine = layout.layout.getLineForVertical((scrollY + pageHeight).toInt())
+            val originY = segmentOriginY(segIdx) ?: return
+            val visTop = (contentRect.top - originY).toInt().coerceAtLeast(0)
+            val visBottom = (contentRect.bottom - originY).toInt().coerceAtLeast(visTop)
+            val topLine = layout.layout.getLineForVertical(visTop)
+            val bottomLine = layout.layout.getLineForVertical(visBottom)
             val s = layout.bodyOffset(layout.layout.getLineStart(topLine))
             val e = layout.bodyOffset(layout.layout.getLineEnd(bottomLine))
             s to e
@@ -1067,11 +1418,12 @@ class ReaderView(context: Context) : View(context) {
             p.startOffset to p.endOffset
         }
         if (page.second <= page.first) return
-        val a = snapStart(layout.body, offset.coerceIn(page.first, page.second - 1), page.first)
-        val b = snapEnd(layout.body, offset.coerceIn(page.first, page.second - 1), page.second)
+        val clampedOffset = offset.coerceIn(page.first, page.second - 1)
+        val a = snapStart(layout.body, clampedOffset, page.first)
+        val b = snapEnd(layout.body, clampedOffset, page.second)
+        selChapter = segIdx
         selStart = a
-        selEnd = max(a + 1, b)
-        android.util.Log.d("QY-SEL", "select offset=$offset a=$a b=$b text=${layout.body.substring(a, max(a + 1, b))}")
+        selEnd = max(a + 1, b).coerceAtMost(layout.body.length)
         selectionActive = true
         handleDrag = 0
         notifySelection()
@@ -1104,19 +1456,21 @@ class ReaderView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (turning) return true
+        if (turning && !interactiveTurning) return true
+        val vt = obtainVelocityTracker()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 scroller.forceFinished(true)
                 flinging = false
+                dragBoundaryNotified = false
                 callback?.onUserInteraction()
                 downX = event.x; downY = event.y
                 lastX = event.x; lastY = event.y
                 downAt = SystemClock.uptimeMillis()
                 dragging = false; horizontalDrag = false; longPressFired = false
-                velocityTracker.clear()
-                velocityTracker.addMovement(event)
+                vt.clear()
+                vt.addMovement(event)
                 if (selectionActive) {
                     val h = hitHandle(event.x, event.y)
                     if (h != 0) {
@@ -1129,7 +1483,7 @@ class ReaderView(context: Context) : View(context) {
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                velocityTracker.addMovement(event)
+                vt.addMovement(event)
                 val dx = event.x - downX
                 val dy = event.y - downY
                 if (handleDrag != 0) {
@@ -1153,17 +1507,44 @@ class ReaderView(context: Context) : View(context) {
                     notifyProgress(false)
                     return true
                 }
+                if (dragging && !scrollMode && horizontalDrag && !menuVisible && settings.pageTurn != "none") {
+                    if (!interactiveTurning) {
+                        val dir = if (dx < 0f) +1 else -1
+                        beginInteractiveTurn(dir)
+                    }
+                    if (interactiveTurning) {
+                        val w = width.toFloat().coerceAtLeast(1f)
+                        turnFraction = (if (turnDir > 0) -dx else dx).div(w).coerceIn(0f, 1f)
+                        invalidate()
+                    }
+                    lastX = event.x
+                    lastY = event.y
+                    return true
+                }
                 lastX = event.x
                 lastY = event.y
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longPress)
-                velocityTracker.addMovement(event)
+                vt.addMovement(event)
                 val dx = event.x - downX
                 val dt = SystemClock.uptimeMillis() - downAt
                 val wasDragging = dragging
                 dragging = false
+                if (interactiveTurning) {
+                    vt.computeCurrentVelocity(1000)
+                    val vx = vt.xVelocity
+                    val commit = if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        false
+                    } else if (turnDir > 0) {
+                        turnFraction > 0.25f || vx < -500f
+                    } else {
+                        turnFraction > 0.25f || vx > 500f
+                    }
+                    finishInteractiveTurn(commit)
+                    return true
+                }
                 if (handleDrag != 0) {
                     handleDrag = 0
                     notifySelection()
@@ -1173,8 +1554,8 @@ class ReaderView(context: Context) : View(context) {
                     return true
                 }
                 if (selectionActive) {
-                    val offset = offsetAt(event.x, event.y)
-                    if (offset == null || offset < selStart || offset >= selEnd) {
+                    val hitPos = offsetAt(event.x, event.y)
+                    if (hitPos == null || hitPos.first != selChapter || hitPos.second < selStart || hitPos.second >= selEnd) {
                         clearSelection()
                     }
                     return true
@@ -1182,8 +1563,8 @@ class ReaderView(context: Context) : View(context) {
                 if (scrollMode) {
                     if (wasDragging) {
                         // 必须先 compute，否则 yVelocity 恒为 0，惯性永远不触发
-                        velocityTracker.computeCurrentVelocity(1000)
-                        val vy = velocityTracker.yVelocity
+                        vt.computeCurrentVelocity(1000)
+                        val vy = vt.yVelocity
                         if (abs(vy) > 600f) {
                             flinging = true
                             flingDir = if (vy < 0f) 1 else -1
@@ -1243,32 +1624,35 @@ class ReaderView(context: Context) : View(context) {
         return true
     }
 
-    private fun offsetAt(x: Float, y: Float): Int? {
-        val layout = chapterLayout ?: return null
-        val ly = y - contentRect.top + currentPageTop()
+    private fun offsetAt(x: Float, y: Float): Pair<Int, Int>? {
+        val (segIdx, layout, ly) = resolveSegmentAtY(y) ?: return null
         val line = layout.layout.getLineForVertical(ly.toInt().coerceAtLeast(0))
         val lx = (x - contentRect.left).coerceAtLeast(0f)
         val lo = layout.layout.getOffsetForHorizontal(line, lx)
-        if (lo < layout.titlePrefixLength) return 0
-        return layout.bodyOffset(lo)
+        if (lo < layout.titlePrefixLength) return segIdx to 0
+        return segIdx to layout.bodyOffset(lo)
     }
 
     private fun hitHighlight(x: Float, y: Float): Highlight? {
-        val offset = offsetAt(x, y) ?: return null
-        return highlights.firstOrNull { it.chapterIndex == chapterIndex && offset >= it.start && offset < it.end }
+        val (segIdx, offset) = offsetAt(x, y) ?: return null
+        return highlights.firstOrNull { it.chapterIndex == segIdx && offset >= it.start && offset < it.end }
     }
 
     private fun hitHandle(x: Float, y: Float): Int {
-        val layout = chapterLayout ?: return 0
+        val layout = layoutForChapter(selChapter) ?: return 0
+        val originY = segmentOriginY(selChapter) ?: return 0
         if (selStart < 0 || selEnd <= selStart) return 0
-        val s = layout.layoutOffset(selStart)
-        val e = layout.layoutOffset(selEnd)
+        val clampedStart = selStart.coerceIn(0, layout.body.length)
+        val clampedEnd = selEnd.coerceIn(clampedStart, layout.body.length)
+        if (clampedEnd <= clampedStart) return 0
+        val s = layout.layoutOffset(clampedStart)
+        val e = (layout.layoutOffset(clampedEnd - 1) + 1).coerceAtMost(layout.layout.text.length)
         val sl = layout.layout.getLineForOffset(s)
         val el = layout.layout.getLineForOffset(e)
         val sx = contentRect.left + layout.layout.getPrimaryHorizontal(s)
-        val sy = contentRect.top - currentPageTop() + layout.layout.getLineBottom(sl)
+        val sy = originY + layout.layout.getLineBottom(sl)
         val ex = contentRect.left + layout.layout.getPrimaryHorizontal(e)
-        val ey = contentRect.top - currentPageTop() + layout.layout.getLineBottom(el)
+        val ey = originY + layout.layout.getLineBottom(el)
         val r = 30f * density
         return when {
             abs(x - sx) < r && abs(y - sy) < r -> 1
@@ -1278,20 +1662,23 @@ class ReaderView(context: Context) : View(context) {
     }
 
     private fun updateSelectionHandle(x: Float, y: Float) {
-        val layout = chapterLayout ?: return
-        val ly = y - contentRect.top + currentPageTop()
+        val layout = layoutForChapter(selChapter) ?: return
+        val originY = segmentOriginY(selChapter) ?: return
+        val ly = y - originY
         val line = layout.layout.getLineForVertical(ly.toInt().coerceAtLeast(0))
         val lx = (x - contentRect.left).coerceAtLeast(0f)
         val lo = layout.layout.getOffsetForHorizontal(line, lx)
         val offset = layout.bodyOffset(lo)
         val pageStart = if (scrollMode) {
-            val topLine = layout.layout.getLineForVertical(scrollY.toInt().coerceAtLeast(0))
+            val visTop = (contentRect.top - originY).toInt().coerceAtLeast(0)
+            val topLine = layout.layout.getLineForVertical(visTop)
             layout.bodyOffset(layout.layout.getLineStart(topLine))
         } else {
             layout.pages.getOrNull(pageIndex)?.startOffset ?: 0
         }
         val pageEnd = if (scrollMode) {
-            val bottomLine = layout.layout.getLineForVertical((scrollY + pageHeight).toInt())
+            val visBottom = (contentRect.bottom - originY).toInt().coerceAtLeast(0)
+            val bottomLine = layout.layout.getLineForVertical(visBottom)
             layout.bodyOffset(layout.layout.getLineEnd(bottomLine))
         } else {
             layout.pages.getOrNull(pageIndex)?.endOffset ?: layout.body.length
@@ -1359,6 +1746,7 @@ class ReaderView(context: Context) : View(context) {
     }
 
     private fun updateClock() {
+        cachedClockText = timeFormatter.format(Date())
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         bm?.let {
             val level = it.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -1390,7 +1778,12 @@ class ReaderView(context: Context) : View(context) {
         animator?.cancel()
         oldBitmap?.recycle()
         oldBitmap = null
-        velocityTracker.recycle()
+        targetBitmap?.recycle()
+        targetBitmap = null
+        interactiveTurning = false
+        turning = false
+        velocityTracker?.recycle()
+        velocityTracker = null
         super.onDetachedFromWindow()
     }
 
@@ -1398,6 +1791,15 @@ class ReaderView(context: Context) : View(context) {
         animator?.cancel()
         oldBitmap?.recycle()
         oldBitmap = null
+        targetBitmap?.recycle()
+        targetBitmap = null
+        interactiveTurning = false
         turning = false
+    }
+
+    companion object {
+        private val layoutExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "ReaderLayout").apply { isDaemon = true }
+        }
     }
 }

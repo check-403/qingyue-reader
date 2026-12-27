@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qingye.reader.data.Book
+import com.qingye.reader.data.computeReadingStats
 import com.qingye.reader.data.formatDuration
 import com.qingye.reader.ui.BookCover
 import com.qingye.reader.ui.C
@@ -69,39 +70,23 @@ fun StatsScreen() {
     var rangeIndex by remember { mutableIntStateOf(0) }
     val range = ranges[rangeIndex]
     val today = LocalDate.now()
-    val days = remember(rangeIndex) { (range.days - 1 downTo 0).map { today.minusDays(it.toLong()) } }
-    val dayTotals = remember(days, data.stats) {
-        days.map { d -> d to data.stats.filter { it.date == d.toString() }.sumOf { it.seconds } }
+    val summary = remember(rangeIndex, data.stats, data.books, data.highlights.size, today) {
+        computeReadingStats(
+            stats = data.stats,
+            books = data.books,
+            highlightsCount = data.highlights.size,
+            rangeDays = range.days,
+            allTime = range.all,
+            today = today
+        )
     }
-    val total = remember(rangeIndex, data.stats) {
-        if (range.all) data.stats.sumOf { it.seconds }
-        else data.stats.filter { it.date >= days.first().toString() && it.date <= today.toString() }.sumOf { it.seconds }
-    }
-    val activeDays = dayTotals.count { it.second > 0 }
-    val average = if (range.all) {
-        if (activeDays == 0) 0L else total / activeDays
-    } else total / range.days
-    val streak = remember(data.stats) {
-        var s = 0
-        var d = today
-        if (data.stats.none { it.date == d.toString() && it.seconds > 0 }) d = d.minusDays(1)
-        while (data.stats.any { it.date == d.toString() && it.seconds > 0 }) {
-            s++
-            d = d.minusDays(1)
-        }
-        s
-    }
-    val bookMap = remember(data.books) { data.books.associateBy { it.id } }
-    val ranking = remember(rangeIndex, data.stats, data.books) {
-        val filtered = if (range.all) data.stats
-        else data.stats.filter { it.date >= days.first().toString() && it.date <= today.toString() }
-        filtered.groupBy { it.bookId }.mapNotNull { (id, list) ->
-            val b = bookMap[id] ?: return@mapNotNull null
-            b to list.sumOf { it.seconds }
-        }.sortedByDescending { it.second }.take(8)
-    }
-    val finished = data.books.count { it.finished }
-    val notes = data.highlights.size
+    val dayTotals = summary.dayTotals
+    val total = summary.totalSeconds
+    val average = summary.averageSeconds
+    val streak = summary.streakDays
+    val ranking = summary.ranking
+    val finished = summary.finishedCount
+    val notes = summary.notesCount
 
     LazyColumn(
         Modifier.fillMaxSize().background(C.Bg),

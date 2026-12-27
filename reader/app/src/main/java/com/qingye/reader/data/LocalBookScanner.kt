@@ -71,8 +71,10 @@ object LocalBookScanner {
     }
 
     fun isSupportedBook(file: File): Boolean {
+        val name = file.name
+        if (name.startsWith(".") || supportedFormat(name) == null) return false
         val meta = readMeta(file) ?: return false
-        return meta.isFile && isSupportedMeta(file.name, meta.sizeBytes)
+        return meta.isFile && meta.sizeBytes in 1..BookImporter.MAX_BYTES
     }
 
     private fun isSupportedMeta(name: String, sizeBytes: Long): Boolean =

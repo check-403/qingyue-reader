@@ -14,9 +14,9 @@ import java.util.zip.ZipOutputStream
 
 object BackupManager {
     suspend fun export(context: Context, library: LibraryStore, uri: Uri): Int = withContext(Dispatchers.IO) {
-        library.flush()
+        library.flushAwait()
         val root = File(context.filesDir, "reader")
-        val books = library.data.books
+        val books = withContext(Dispatchers.Main) { library.data.books }
         val out = context.contentResolver.openOutputStream(uri)
             ?: throw IllegalStateException("无法写入备份文件")
         ZipOutputStream(BufferedOutputStream(out)).use { zip ->
@@ -73,9 +73,7 @@ object BackupManager {
             val json = jsonFile.readText()
             val obj = JSONObject(json)
             val books = obj.optJSONArray("books") ?: throw IllegalStateException("备份数据不完整")
-            withContext(Dispatchers.Main) {
-                library.restoreFromBackup(json, temp)
-            }
+            library.restoreFromBackup(json, temp)
             books.length()
         } finally {
             temp.deleteRecursively()

@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qingye.reader.data.ReaderSettings
 import com.qingye.reader.data.ReaderTheme
+import com.qingye.reader.data.SettingsLogic
 import com.qingye.reader.data.Themes
 import com.qingye.reader.ui.C
 import kotlin.math.roundToInt
@@ -57,24 +58,24 @@ fun BrightnessPanel(
     settings: ReaderSettings,
     onChange: (ReaderSettings) -> Unit
 ) {
-    val value = if (settings.systemBrightness) 0.82f else settings.brightness.coerceIn(0.03f, 1f)
+    val value = if (settings.systemBrightness) {
+        settings.brightness.takeIf { it >= 0f }?.coerceIn(0.03f, 1f) ?: 0.5f
+    } else {
+        settings.brightness.coerceIn(0.03f, 1f)
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("☀", fontSize = 12.sp, color = panelInk(theme, 0.45f))
             Slider(
                 value = value,
                 onValueChange = {
-                    onChange(settings.copy(brightness = it, systemBrightness = false))
+                    onChange(settings.copy(brightness = it.coerceIn(0.03f, 1f), systemBrightness = false))
                 },
-                enabled = !settings.systemBrightness,
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                 colors = SliderDefaults.colors(
                     thumbColor = Color(theme.accent),
                     activeTrackColor = Color(theme.accent),
-                    inactiveTrackColor = Color(theme.text).copy(alpha = 0.12f),
-                    disabledThumbColor = Color(theme.text).copy(alpha = 0.4f),
-                    disabledActiveTrackColor = Color(theme.text).copy(alpha = 0.15f),
-                    disabledInactiveTrackColor = Color(theme.text).copy(alpha = 0.08f)
+                    inactiveTrackColor = Color(theme.text).copy(alpha = 0.12f)
                 )
             )
             Text("☀", fontSize = 17.sp, color = panelInk(theme, 0.65f))
@@ -83,7 +84,7 @@ fun BrightnessPanel(
             Text("系统亮度", fontSize = 12.sp, color = panelInk(theme))
             Spacer(Modifier.width(8.dp))
             ThemeSwitch(theme, settings.systemBrightness) {
-                onChange(settings.copy(systemBrightness = it))
+                onChange(SettingsLogic.toggleSystemBrightness(settings, it))
             }
             Spacer(Modifier.weight(1f))
             Text("护眼模式", fontSize = 12.sp, color = panelInk(theme))
@@ -501,7 +502,7 @@ fun MoreBgPanel(
             selected = settings.customText ?: theme.text,
             theme = theme,
             onPick = { c ->
-                onChange(settings.copy(themeId = "custom", customText = c, customBg = settings.customBg ?: theme.bg))
+                onChange(SettingsLogic.applyCustomTheme(settings, settings.customBg ?: theme.bg, c))
             }
         )
         Spacer(Modifier.height(10.dp))
@@ -516,7 +517,7 @@ fun MoreBgPanel(
                 val fixedText = if (Themes.isColorDark(c) && Themes.isColorDark(text)) 0xFFD8D8D8.toInt()
                 else if (!Themes.isColorDark(c) && !Themes.isColorDark(text)) 0xFF2A2A2A.toInt()
                 else text
-                onChange(settings.copy(themeId = "custom", customBg = c, customText = fixedText))
+                onChange(SettingsLogic.applyCustomTheme(settings, c, fixedText))
             }
         )
     }
@@ -548,16 +549,22 @@ private fun ColorGrid(colors: List<Int>, selected: Int, theme: ReaderTheme, onPi
 fun MoreSettingsSheet(
     settings: ReaderSettings,
     onChange: (ReaderSettings) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    theme: ReaderTheme = Themes.paper
 ) {
+    val isDark = theme.isDark
+    val cardBg = if (isDark) Color(0xFF181818) else C.Card
+    val ink = if (isDark) Color(0xFFE0E0E0) else C.Ink
+    val accent = if (isDark) Color(0xFF9DBBA8) else C.Brand
+    val handle = if (isDark) Color(0xFF3A3A3A) else C.Line
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = C.Card,
+        containerColor = cardBg,
         dragHandle = {
             Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.width(34.dp).height(4.dp).clip(CircleShape).background(C.Line))
+                Box(Modifier.width(34.dp).height(4.dp).clip(CircleShape).background(handle))
             }
         }
     ) {
@@ -566,15 +573,16 @@ fun MoreSettingsSheet(
                 Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("更多设置", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = C.Ink)
+                Text("更多设置", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = ink)
                 Spacer(Modifier.weight(1f))
-                Text("完成", fontSize = 13.sp, color = C.Brand, modifier = Modifier.clickable { onDismiss() })
+                Text("完成", fontSize = 13.sp, color = accent, modifier = Modifier.clickable { onDismiss() })
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 ReaderSettingsContent(
                     settings = settings,
                     onChange = onChange,
-                    onReset = { onChange(ReaderSettings()) }
+                    onReset = { onChange(ReaderSettings()) },
+                    dark = isDark
                 )
             }
         }

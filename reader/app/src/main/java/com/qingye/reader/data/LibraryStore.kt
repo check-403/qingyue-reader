@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -15,17 +16,23 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.time.LocalDate
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class LibraryStore(private val context: Context) {
     private val root = File(context.filesDir, "reader").apply { mkdirs() }
     private val booksDir = File(root, "books").apply { mkdirs() }
     private val coversDir = File(root, "covers").apply { mkdirs() }
     private val jsonFile = File(root, "library.json")
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ioDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val saveLock = Any()
+    private val writeLock = Any()
     private var saveJob: Job? = null
-    private val chapterCache = HashMap<String, List<Chapter>>()
+    private val chapterCache = ConcurrentHashMap<String, List<Chapter>>()
 
     var data by mutableStateOf(load())
         private set
@@ -38,35 +45,67 @@ class LibraryStore(private val context: Context) {
         }
     }
 
+    /** 非阻塞异步立即落盘，避免在 MainActivity.onPause / 退出阅读页时卡住主线程 */
     fun flush() {
-        saveJob?.cancel()
-        writeNow(data)
+        val snapshot = data
+        synchronized(saveLock) {
+            saveJob?.cancel()
+            saveJob = scope.launch {
+                withContext(NonCancellable) { writeNow(snapshot) }
+            }
+        }
+    }
+
+    /** 供 BackupManager 等协程调用：确保最新快照同步落盘后再打包 */
+    suspend fun flushAwait() {
+        val snapshot = withContext(Dispatchers.Main.immediate) { data }
+        synchronized(saveLock) {
+            saveJob?.cancel()
+            saveJob = null
+        }
+        withContext(ioDispatcher + NonCancellable) {
+            writeNow(snapshot)
+        }
     }
 
     private fun scheduleSave() {
-        saveJob?.cancel()
-        saveJob = scope.launch {
-            delay(220)
-            withContext(NonCancellable) { writeNow(data) }
+        val snapshot = data
+        synchronized(saveLock) {
+            saveJob?.cancel()
+            saveJob = scope.launch {
+                delay(220)
+                withContext(NonCancellable) { writeNow(snapshot) }
+            }
         }
     }
 
     private fun writeNow(snapshot: LibraryData) {
-        try {
-            val tmp = File(root, "library.json.tmp")
-            tmp.writeText(snapshot.toJson().toString())
-            if (!tmp.renameTo(jsonFile)) {
-                jsonFile.writeText(tmp.readText())
-                tmp.delete()
+        synchronized(writeLock) {
+            try {
+                val bytes = LibraryJson.toJson(snapshot).toString().toByteArray(Charsets.UTF_8)
+                val tmp = File(root, "library.json.tmp")
+                FileOutputStream(tmp).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                    runCatching { out.fd.sync() }
+                }
+                if (!tmp.renameTo(jsonFile)) {
+                    FileOutputStream(jsonFile).use { out ->
+                        out.write(bytes)
+                        out.flush()
+                        runCatching { out.fd.sync() }
+                    }
+                    tmp.delete()
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
     }
 
     private fun load(): LibraryData {
         if (!jsonFile.exists()) return LibraryData()
         return try {
-            fromJson(JSONObject(jsonFile.readText()))
+            LibraryJson.fromJson(JSONObject(jsonFile.readText()))
         } catch (e: Exception) {
             runCatching { jsonFile.renameTo(File(root, "library.bad.${System.currentTimeMillis()}.json")) }
             LibraryData()
@@ -121,8 +160,40 @@ class LibraryStore(private val context: Context) {
         }
     }
 
+    fun applyCleanedChapters(bookId: String, cleaned: ChapterSplitter.CleanedChapters) {
+        if (!cleaned.changed) return
+        update { d ->
+            d.copy(
+                books = d.books.map { b ->
+                    if (b.id != bookId) b else b.copy(
+                        chapterCount = cleaned.chapters.size,
+                        progressChapter = cleaned.progressChapter,
+                        progressChar = cleaned.progressChar
+                    )
+                },
+                highlights = ChapterSplitter.remapHighlights(d.highlights, bookId, cleaned.indexMap),
+                bookmarks = ChapterSplitter.remapBookmarks(d.bookmarks, bookId, cleaned.indexMap)
+            )
+        }
+    }
+
     fun togglePin(bookId: String) {
         update { d -> d.copy(books = d.books.map { if (it.id == bookId) it.copy(pinned = !it.pinned) else it }) }
+    }
+
+    fun setPinned(ids: Set<String>, pinned: Boolean) {
+        update { d -> d.copy(books = d.books.map { if (it.id in ids) it.copy(pinned = pinned) else it }) }
+    }
+
+    fun setFinished(ids: Set<String>, finished: Boolean) {
+        val now = System.currentTimeMillis()
+        update { d ->
+            d.copy(books = d.books.map { b ->
+                if (b.id !in ids) b
+                else if (finished) b.copy(percent = 1f, finished = true, lastReadAt = now)
+                else b.copy(progressChapter = 0, progressChar = 0, percent = 0f, finished = false)
+            })
+        }
     }
 
     fun setGroup(ids: Set<String>, groupId: String?) {
@@ -248,20 +319,37 @@ class LibraryStore(private val context: Context) {
     fun secondsOn(date: LocalDate): Long = data.stats.filter { it.date == date.toString() }.sumOf { it.seconds }
 
 
-    fun restoreFromBackup(json: String, extractedRoot: File) {
-        val parsed = fromJson(JSONObject(json))
-        val srcBooks = File(extractedRoot, "books")
-        if (srcBooks.exists()) {
-            srcBooks.copyRecursively(booksDir, overwrite = true)
+    suspend fun restoreFromBackup(json: String, extractedRoot: File) {
+        val parsed = withContext(ioDispatcher) {
+            val dataObj = LibraryJson.fromJson(JSONObject(json))
+            for (b in dataObj.books) {
+                if (!LibraryJson.isSafeFileName(b.textFile)) {
+                    throw IllegalStateException("备份文件名异常")
+                }
+                val cover = b.coverFile
+                if (cover != null && !LibraryJson.isSafeFileName(cover)) {
+                    throw IllegalStateException("备份文件名异常")
+                }
+            }
+            val srcBooks = File(extractedRoot, "books")
+            if (srcBooks.exists()) {
+                srcBooks.copyRecursively(booksDir, overwrite = true)
+            }
+            val srcCovers = File(extractedRoot, "covers")
+            if (srcCovers.exists()) {
+                srcCovers.copyRecursively(coversDir, overwrite = true)
+            }
+            writeNow(dataObj)
+            dataObj
         }
-        val srcCovers = File(extractedRoot, "covers")
-        if (srcCovers.exists()) {
-            srcCovers.copyRecursively(coversDir, overwrite = true)
+        withContext(Dispatchers.Main.immediate) {
+            synchronized(saveLock) {
+                saveJob?.cancel()
+                saveJob = null
+            }
+            chapterCache.clear()
+            data = parsed
         }
-        runCatching { File(extractedRoot, "library.json").copyTo(jsonFile, overwrite = true) }
-        chapterCache.clear()
-        data = parsed
-        writeNow(parsed)
     }
 
     fun replaceAll(newData: LibraryData) {
@@ -277,14 +365,23 @@ class LibraryStore(private val context: Context) {
         chapterCache.clear()
         update { LibraryData() }
     }
+}
 
-    private fun LibraryData.toJson(): JSONObject = JSONObject().apply {
+object LibraryJson {
+    fun isSafeFileName(name: String): Boolean {
+        if (name.isBlank()) return false
+        if (name.contains('/') || name.contains('\\') || name.contains("..")) return false
+        if (name == "." || name.indexOf('\u0000') >= 0) return false
+        return true
+    }
+
+    fun toJson(data: LibraryData): JSONObject = JSONObject().apply {
         put("version", 1)
-        put("books", JSONArray().apply { books.forEach { put(it.toJson()) } })
-        put("groups", JSONArray().apply { groups.forEach { put(it.toJson()) } })
-        put("highlights", JSONArray().apply { highlights.forEach { put(it.toJson()) } })
-        put("bookmarks", JSONArray().apply { bookmarks.forEach { put(it.toJson()) } })
-        put("stats", JSONArray().apply { stats.forEach { put(it.toJson()) } })
+        put("books", JSONArray().apply { data.books.forEach { put(it.toJson()) } })
+        put("groups", JSONArray().apply { data.groups.forEach { put(it.toJson()) } })
+        put("highlights", JSONArray().apply { data.highlights.forEach { put(it.toJson()) } })
+        put("bookmarks", JSONArray().apply { data.bookmarks.forEach { put(it.toJson()) } })
+        put("stats", JSONArray().apply { data.stats.forEach { put(it.toJson()) } })
     }
 
     private fun Book.toJson(): JSONObject = JSONObject().apply {
@@ -320,7 +417,7 @@ class LibraryStore(private val context: Context) {
         put("date", date); put("bookId", bookId); put("seconds", seconds)
     }
 
-    private fun fromJson(o: JSONObject): LibraryData {
+    fun fromJson(o: JSONObject): LibraryData {
         fun arr(name: String): JSONArray = o.optJSONArray(name) ?: JSONArray()
         val books = ArrayList<Book>()
         val bArr = arr("books")

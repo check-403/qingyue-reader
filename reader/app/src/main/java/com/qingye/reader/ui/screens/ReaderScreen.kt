@@ -2,12 +2,15 @@ package com.qingye.reader.ui.screens
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -27,12 +30,17 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -65,15 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.foundation.focusable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -88,7 +88,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavController
+import com.qingye.reader.MainActivity
 import com.qingye.reader.data.Book
+import com.qingye.reader.data.BookTextSource
 import com.qingye.reader.data.Bookmark
 import com.qingye.reader.data.Chapter
 import com.qingye.reader.data.ChapterSplitter
@@ -118,11 +120,12 @@ import java.util.UUID
 import kotlin.math.abs
 
 private data class ReaderContent(
-    val text: String,
+    val source: BookTextSource,
     val chapters: List<Chapter>,
     val initialChapter: Int,
     val initialOffset: Int,
-    val migrated: Boolean = false
+    val migrated: Boolean = false,
+    val cleaned: ChapterSplitter.CleanedChapters? = null
 )
 
 private data class ReaderProgress(
@@ -166,30 +169,32 @@ private fun ReaderLoader(nav: NavController, book: Book) {
     var content by remember(book.id) { mutableStateOf<ReaderContent?>(null) }
     LaunchedEffect(book.id) {
         val loaded = withContext(Dispatchers.IO) {
-            val text = library.readText(book)
             val cached = library.loadChapters(book.id)
             if (cached.isEmpty()) {
-                ReaderContent(text, ChapterSplitter.split(text, book.title), book.progressChapter, book.progressChar)
+                val text = library.readText(book)
+                val split = ChapterSplitter.split(text, book.title)
+                library.saveChapters(book.id, split)
+                ReaderContent(
+                    source = BookTextSource.fromMemory(text, split),
+                    chapters = split,
+                    initialChapter = book.progressChapter,
+                    initialOffset = book.progressChar
+                )
             } else {
                 val cleaned = ChapterSplitter.cleanCached(cached, book.progressChapter, book.progressChar)
                 if (cleaned.changed) library.saveChapters(book.id, cleaned.chapters)
                 ReaderContent(
-                    text = text,
+                    source = BookTextSource.open(library.textFile(book), cleaned.chapters),
                     chapters = cleaned.chapters,
                     initialChapter = cleaned.progressChapter,
                     initialOffset = cleaned.progressChar,
-                    migrated = cleaned.changed
+                    migrated = cleaned.changed,
+                    cleaned = if (cleaned.changed) cleaned else null
                 )
             }
         }
-        if (loaded.migrated) {
-            library.updateBook(
-                book.copy(
-                    chapterCount = loaded.chapters.size,
-                    progressChapter = loaded.initialChapter,
-                    progressChar = loaded.initialOffset
-                )
-            )
+        if (loaded.migrated && loaded.cleaned != null) {
+            library.applyCleanedChapters(book.id, loaded.cleaned)
         }
         content = loaded
     }
@@ -205,7 +210,7 @@ private fun ReaderLoader(nav: NavController, book: Book) {
         }
         return
     }
-    if (c.text.isBlank()) {
+    if (c.source.isEmpty) {
         SystemBars(lightStatus = !theme.isDark, statusColor = Color(theme.bg), lightNav = !theme.isDark, navColor = Color(theme.bg))
         Box(Modifier.fillMaxSize().background(Color(theme.bg)), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -264,8 +269,6 @@ private fun ReaderBody(
         )
     }
     var menuVisible by remember { mutableStateOf(false) }
-    // 每次触摸递增，用于重置「屏幕关闭时间」的计时
-    var interactionTick by remember { mutableIntStateOf(0) }
     var panel by remember { mutableStateOf(ReaderPanel.NONE) }
     var selection by remember { mutableStateOf<SelectionInfo?>(null) }
     var showColorPicker by remember { mutableStateOf(false) }
@@ -294,6 +297,7 @@ private fun ReaderBody(
     var restKey by remember { mutableIntStateOf(0) }
     var sliderValue by remember { mutableFloatStateOf(progress.percent) }
     var sliderDragging by remember { mutableStateOf(false) }
+    var prevThemeSnapshot by remember { mutableStateOf<ReaderSettings?>(null) }
 
     val highlights = library.highlightsFor(book.id)
     val bookmarks = library.bookmarksFor(book.id)
@@ -353,7 +357,7 @@ private fun ReaderBody(
         ttsOffset = start
         speakBody = body
         speakCursor = start
-        tts.setSpeed(settings.ttsSpeed)
+        tts.setSpeed(settingsStore.settings.ttsSpeed)
         // 服务靠这份状态画通知；跨章续读也会走到这里，标题跟着换
         ReadAloudBus.playing = true
         ReadAloudBus.title = book.title
@@ -371,7 +375,8 @@ private fun ReaderBody(
 
     fun startTtsFromHere() {
         if (tts.error != null) {
-            Toast.makeText(context, "系统未安装可用的中文语音，请在系统设置中安装语音包", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, tts.error ?: "语音不可用", Toast.LENGTH_LONG).show()
+            tts.init()
             return
         }
         panel = ReaderPanel.TTS
@@ -384,42 +389,43 @@ private fun ReaderBody(
         speakFrom(progress.chapter, if (resumeHere) ttsOffset else progress.offset)
     }
 
-    tts.onSentence = { sentence ->
-        val body = speakBody
-        if (sentence.isNotBlank() && body.isNotEmpty()) {
-            val from = speakCursor.coerceIn(0, body.length)
-            var idx = body.indexOf(sentence, from)
-            if (idx < 0) idx = body.indexOf(sentence)   // 兜底：引擎归一化过标点时从头找
-            if (idx >= 0) {
-                val end = idx + sentence.length
-                speakCursor = end
-                ttsOffset = idx
-                // 高亮 + 跟随都在 ReaderView 内完成，进度经 onProgress 回写
-                reader?.followSpeaking(ttsChapter, idx, end)
-            }
-        }
-    }
-
-    tts.onFinished = {
-        reader?.clearSpeaking()
-        val next = ttsChapter + 1
-        if (next < content.chapters.size) {
-            speakFrom(next, 0)
-        } else {
-            Toast.makeText(context, "已经读到最后一章了", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     // 通知栏 / 锁屏 / 耳机键的遥控：动作回到本页执行，播放仍由本页驱动。
     // 之所以不在服务里合成：引擎持有 AudioTrack 与协程，搬到 Service 要重写整条链路，
     // 而前台服务已经足够让进程活过锁屏。
     DisposableEffect(tts) {
+        tts.onSentence = { sentence ->
+            val body = speakBody
+            if (sentence.isNotBlank() && body.isNotEmpty()) {
+                val from = speakCursor.coerceIn(0, body.length)
+                var idx = body.indexOf(sentence, from)
+                if (idx < 0) idx = body.indexOf(sentence)   // 兜底：引擎归一化过标点时从头找
+                if (idx >= 0) {
+                    val end = idx + sentence.length
+                    speakCursor = end
+                    ttsOffset = idx
+                    // 高亮 + 跟随都在 ReaderView 内完成，进度经 onProgress 回写
+                    reader?.followSpeaking(ttsChapter, idx, end)
+                }
+            }
+        }
+        tts.onFinished = {
+            reader?.clearSpeaking()
+            val next = ttsChapter + 1
+            if (next < content.chapters.size) {
+                speakFrom(next, 0)
+            } else {
+                stopTts()
+                Toast.makeText(context, "已经读到最后一章了", Toast.LENGTH_SHORT).show()
+            }
+        }
         ReadAloudBus.onPlay = { resumeTts() }
         ReadAloudBus.onPause = { pauseTts() }
         ReadAloudBus.onStop = { stopTts() }
         ReadAloudBus.onNext = { if (ttsChapter + 1 < content.chapters.size) speakFrom(ttsChapter + 1, 0) }
         ReadAloudBus.onPrev = { if (ttsChapter > 0) speakFrom(ttsChapter - 1, 0) }
         onDispose {
+            tts.onSentence = null
+            tts.onFinished = null
             ReadAloudBus.clearActions()
             ReadAloudService.stop(context)
             tts.release()
@@ -439,23 +445,53 @@ private fun ReaderBody(
 
     val config = LocalConfiguration.current
     val screenWidthPx = with(LocalDensity.current) { config.screenWidthDp.dp.toPx() }
-    val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    val screenHeightPx = with(LocalDensity.current) { config.screenHeightDp.dp.toPx() }
+    val activity = remember(context) { context.findActivity() }
+    val screenOffMinutesState by rememberUpdatedState(settings.screenOffMinutes)
+    val screenOffHandler = remember { Handler(Looper.getMainLooper()) }
+    val releaseScreenOn = remember(activity) {
+        Runnable { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+    val resetScreenOffTimer = remember(activity, screenOffHandler, releaseScreenOn) {
+        {
+            screenOffHandler.removeCallbacks(releaseScreenOn)
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            val minutes = screenOffMinutesState
+            if (minutes > 0) {
+                screenOffHandler.postDelayed(releaseScreenOn, minutes * 60_000L)
+            }
+        }
+    }
+    val volumeInterceptEnabled by rememberUpdatedState(
+        settings.volumeKeys && !menuVisible && !showSearch && !showToc &&
+            !showMoreSettings && !showOverflow && !showHighlightSheet && !noteOpen && !showRest
+    )
+    val readerState by rememberUpdatedState(reader)
+    DisposableEffect(activity) {
+        val mainActivity = activity as? MainActivity
+        mainActivity?.volumeKeyHandler = { keyCode ->
+            if (!volumeInterceptEnabled) {
+                false
+            } else {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_VOLUME_UP -> {
+                        readerState?.prevPage()
+                        true
+                    }
+                    KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                        readerState?.nextPage()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        onDispose {
+            mainActivity?.volumeKeyHandler = null
+        }
+    }
     Box(
         Modifier.fillMaxSize().background(Color(theme.bg))
-            .focusRequester(focusRequester)
-            .focusable()
-            .onPreviewKeyEvent { event ->
-                if (!settings.volumeKeys) return@onPreviewKeyEvent false
-                if (menuVisible || showSearch || showToc || showMoreSettings) return@onPreviewKeyEvent false
-                if (event.type == KeyEventType.KeyDown && event.key == Key.VolumeUp) {
-                    reader?.prevPage()
-                    true
-                } else if (event.type == KeyEventType.KeyDown && event.key == Key.VolumeDown) {
-                    reader?.nextPage()
-                    true
-                } else false
-            }
     ) {
     AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -476,7 +512,7 @@ private fun ReaderBody(
                     }
 
                     override fun onUserInteraction() {
-                        interactionTick++
+                        resetScreenOffTimer()
                     }
 
                     override fun onProgress(chapter: Int, charOffset: Int, percent: Float, chapterPercent: Float, page: Int, pages: Int) {
@@ -507,7 +543,7 @@ private fun ReaderBody(
                 })
                 view.load(
                     book = book,
-                    text = content.text,
+                    textSource = content.source,
                     chapters = content.chapters,
                     initialChapter = initialChapter,
                     initialChar = initialOffset,
@@ -539,7 +575,7 @@ private fun ReaderBody(
         exit = fadeOut() + slideOutVertically { -it / 3 },
         modifier = Modifier.align(Alignment.TopCenter)
     ) {
-        TopBar(theme, onBack = {
+        TopBar(theme, fullscreen = settings.fullscreen, onBack = {
             saveProgress(library, book.id, latestProgress, percentOf(latestProgress.chapter, latestProgress.offset))
             library.flush()
             nav.popBackStack()
@@ -562,7 +598,12 @@ private fun ReaderBody(
             onChange = { new -> settingsStore.update { new } },
             chapterTitle = content.chapters.getOrNull(progress.chapter)?.title ?: "",
             onThemeId = { settingsStore.applyTheme(it) },
-            onPanel = { panel = it },
+            onPanel = { next ->
+                if (next == ReaderPanel.MORE_BG && panel != ReaderPanel.MORE_BG) {
+                    prevThemeSnapshot = settings
+                }
+                panel = next
+            },
             onNight = { settingsStore.toggleNight() },
             onToc = {
                 showToc = true
@@ -591,13 +632,31 @@ private fun ReaderBody(
             },
             onTtsPlayPause = {
                 when {
-                    tts.error != null -> Toast.makeText(context, tts.error ?: "语音不可用", Toast.LENGTH_LONG).show()
-                    !tts.ready -> Toast.makeText(context, "正在准备语音…", Toast.LENGTH_SHORT).show()
+                    tts.error != null -> {
+                        Toast.makeText(context, tts.error ?: "语音不可用", Toast.LENGTH_LONG).show()
+                        tts.init()
+                    }
                     tts.playing -> pauseTts()
                     else -> speakFrom(ttsChapter, ttsOffset)
                 }
             },
             onTtsStop = { stopTts() },
+            onBeforeEngineChange = { reader?.clearSpeaking() },
+            onRestoreTheme = {
+                val snap = prevThemeSnapshot
+                if (snap != null) {
+                    settingsStore.update {
+                        it.copy(
+                            themeId = snap.themeId,
+                            lastLightThemeId = snap.lastLightThemeId,
+                            customBg = snap.customBg,
+                            customText = snap.customText
+                        )
+                    }
+                } else {
+                    settingsStore.update { it.copy(themeId = "green", customBg = null, customText = null) }
+                }
+            },
             sleepMinutes = sleepMinutes,
             onSetSleep = { sleepMinutes = it }
         )
@@ -628,6 +687,7 @@ private fun ReaderBody(
         SelectionToolbar(
             anchor = sel.anchor,
             containerWidthPx = screenWidthPx,
+            containerHeightPx = screenHeightPx,
             showColors = showColorPicker,
             onHighlight = { showColorPicker = !showColorPicker },
             onNote = {
@@ -709,7 +769,7 @@ private fun ReaderBody(
         if (menuVisible && autoReading) autoReading = false
         if (!menuVisible) panel = ReaderPanel.NONE
     }
-    LaunchedEffect(panel) {
+    LaunchedEffect(panel, tts) {
         // 面板收起不等于停止朗读：只有「停止」按钮和退出阅读页才停
         if (panel == ReaderPanel.TTS) tts.init()
     }
@@ -755,42 +815,36 @@ private fun ReaderBody(
         }
     }
 
-    // 屏幕关闭时间：常亮直接挂 flag；否则每次触摸重置计时，到点取消常亮交由系统熄屏
-    val activity = context as? Activity
-    DisposableEffect(settings.screenOffMinutes, interactionTick) {
-        val window = activity?.window
-        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val minutes = settings.screenOffMinutes
-        val handler = Handler(Looper.getMainLooper())
-        val release = Runnable {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-        if (minutes > 0) handler.postDelayed(release, minutes * 60_000L)
-        onDispose {
-            handler.removeCallbacks(release)
-        }
+    // 屏幕关闭时间：直接操作 Handler，避免每次触摸触发 Compose 整树重组
+    LaunchedEffect(settings.screenOffMinutes, activity) {
+        resetScreenOffTimer()
     }
-    // 退出阅读页时务必解除常亮
+    DisposableEffect(screenOffHandler, releaseScreenOn) {
+        onDispose { screenOffHandler.removeCallbacks(releaseScreenOn) }
+    }
+    // 退出阅读页时务必解除常亮与亮度覆盖
     DisposableEffect(Unit) {
-        onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-    }
-
-    // brightness
-    DisposableEffect(settings.systemBrightness, settings.brightness) {
-        val window = activity?.window
-        if (window != null) {
-            val attrs = window.attributes
-            attrs.screenBrightness = if (settings.systemBrightness) WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE else settings.brightness.coerceIn(0.02f, 1f)
-            window.attributes = attrs
-        }
         onDispose {
-            val w = activity?.window
-            if (w != null) {
+            activity?.window?.let { w ->
+                w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 val attrs = w.attributes
                 attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 w.attributes = attrs
             }
         }
+    }
+
+    // brightness：仅在 LaunchedEffect 中更新，避免拖动滑块时先恢复系统亮度导致闪烁
+    LaunchedEffect(settings.systemBrightness, settings.brightness) {
+        val window = activity?.window ?: return@LaunchedEffect
+        val attrs = window.attributes
+        attrs.screenBrightness = if (settings.systemBrightness) {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        } else {
+            val raw = settings.brightness.takeIf { it >= 0f } ?: 0.5f
+            raw.coerceIn(0.02f, 1f)
+        }
+        window.attributes = attrs
     }
 
     // rest reminder
@@ -862,8 +916,9 @@ private fun ReaderBody(
 
     if (showSearch) {
         ReaderSearchDialog(
-            text = content.text,
+            source = content.source,
             chapters = content.chapters,
+            theme = theme,
             onDismiss = { showSearch = false },
             onPick = { hit, all ->
                 showSearch = false
@@ -902,6 +957,7 @@ private fun ReaderBody(
         }
         ReaderOverflowSheet(
             isBookmarked = isBookmarked,
+            theme = theme,
             onDismiss = { showOverflow = false },
             onBookmark = { showOverflow = false; addBookmark() },
             onSearch = { showOverflow = false; showSearch = true },
@@ -915,6 +971,7 @@ private fun ReaderBody(
             book = currentHighlight,
             percent = progress.percent,
             chapterTitle = content.chapters.getOrNull(progress.chapter)?.title ?: "",
+            theme = theme,
             onDismiss = { showBookInfo = false }
         )
     }
@@ -923,7 +980,8 @@ private fun ReaderBody(
         MoreSettingsSheet(
             settings = settings,
             onChange = { new -> settingsStore.update { new } },
-            onDismiss = { showMoreSettings = false }
+            onDismiss = { showMoreSettings = false },
+            theme = theme
         )
     }
 
@@ -931,6 +989,7 @@ private fun ReaderBody(
         val h = activeHighlight!!
         HighlightSheet(
             highlight = h,
+            theme = theme,
             onDismiss = { showHighlightSheet = false },
             onEdit = {
                 showHighlightSheet = false
@@ -961,6 +1020,7 @@ private fun ReaderBody(
             quote = noteQuote,
             value = noteValue,
             color = noteColor,
+            theme = theme,
             onValueChange = { noteValue = it },
             onColor = { noteColor = it },
             onDismiss = { noteOpen = false },
@@ -998,17 +1058,21 @@ private fun ReaderBody(
     }
 
     if (showRest) {
+        val dlgBg = if (theme.isDark) Color(0xFF1C1C1E) else C.Card
+        val dlgInk = if (theme.isDark) Color(0xFFD8D8D8) else C.Ink
+        val dlgInk2 = if (theme.isDark) Color(0xFFA0A0A5) else C.Ink2
+        val dlgAccent = if (theme.isDark) Color(theme.accent) else C.Brand
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showRest = false },
-            containerColor = C.Card,
-            title = { Text("休息一下", color = C.Ink) },
-            text = { Text("已经连续阅读 ${settings.restMinutes} 分钟了，起来走走吧。", color = C.Ink2) },
+            containerColor = dlgBg,
+            title = { Text("休息一下", color = dlgInk) },
+            text = { Text("已经连续阅读 ${settings.restMinutes} 分钟了，起来走走吧。", color = dlgInk2) },
             confirmButton = {
                 TextButton(onClick = {
                     showRest = false
                     restStart = SystemClock.elapsedRealtime()
                     restKey++
-                }) { Text("继续阅读", color = C.Brand) }
+                }) { Text("继续阅读", color = dlgAccent) }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -1016,16 +1080,18 @@ private fun ReaderBody(
                     saveProgress(library, book.id, latestProgress, percentOf(latestProgress.chapter, latestProgress.offset))
                     library.flush()
                     nav.popBackStack()
-                }) { Text("退出", color = C.Ink2) }
+                }) { Text("退出", color = dlgInk2) }
             }
         )
     }
 }
 
 @Composable
-private fun TopBar(theme: ReaderTheme, onBack: () -> Unit, onMore: () -> Unit) {
+private fun TopBar(theme: ReaderTheme, fullscreen: Boolean, onBack: () -> Unit, onMore: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(50.dp).background(Color(theme.bg))
+        Modifier.fillMaxWidth().background(Color(theme.bg))
+            .then(if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Top)) else Modifier)
+            .height(50.dp)
             .pointerInput(Unit) { detectTapGestures { } }
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1062,6 +1128,8 @@ private fun BottomChrome(
     onMoreSettings: () -> Unit,
     onTtsPlayPause: () -> Unit,
     onTtsStop: () -> Unit,
+    onBeforeEngineChange: () -> Unit,
+    onRestoreTheme: () -> Unit,
     sleepMinutes: Int,
     onSetSleep: (Int) -> Unit
 ) {
@@ -1090,9 +1158,7 @@ private fun BottomChrome(
             ReaderPanel.SPACING -> SpacingPanel(theme, settings, onChange)
             ReaderPanel.PAGE_TURN -> PageTurnPanel(theme, settings, onChange)
             ReaderPanel.AUTO -> AutoPanel(theme, settings, autoReading, onAutoStart, onAutoStop, onChange)
-            ReaderPanel.MORE_BG -> MoreBgPanel(theme, settings, onChange, { onPanel(ReaderPanel.SETTINGS) }, {
-                onChange(settings.copy(themeId = "green", customBg = null, customText = null))
-            })
+            ReaderPanel.MORE_BG -> MoreBgPanel(theme, settings, onChange, { onPanel(ReaderPanel.SETTINGS) }, onRestoreTheme)
             ReaderPanel.TTS -> TtsPanel(
                 theme = theme,
                 chapterTitle = chapterTitle,
@@ -1104,7 +1170,10 @@ private fun BottomChrome(
                 onPlayPause = onTtsPlayPause,
                 onStop = onTtsStop,
                 onChangeSpeed = { onChange(settings.copy(ttsSpeed = it)) },
-                onChangeEngine = { onChange(settings.copy(ttsEngine = it)) },
+                onChangeEngine = {
+                    onBeforeEngineChange()
+                    onChange(settings.copy(ttsEngine = it))
+                },
                 compact = tts.playing,
                 sleepMinutes = sleepMinutes,
                 onSetSleep = onSetSleep
@@ -1215,4 +1284,10 @@ private fun shareBook(context: android.content.Context, book: Book, percent: Flo
         putExtra(Intent.EXTRA_TEXT, "我在青阅读《${book.title}》，已读 ${"%.1f".format(percent * 100)}%。")
     }
     context.startActivity(Intent.createChooser(intent, "分享"))
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

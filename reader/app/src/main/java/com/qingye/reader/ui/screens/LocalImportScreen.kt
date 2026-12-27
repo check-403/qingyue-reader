@@ -2,6 +2,7 @@ package com.qingye.reader.ui.screens
 
 import android.Manifest
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -407,6 +408,13 @@ fun LocalImportScreen(nav: NavController) {
     }
 
     val selectedCount = if (tab == ImportTab.SMART) smartSelected.size else dirSelected.size
+
+    BackHandler(
+        enabled = hasAccess && tab == ImportTab.DIRECTORY && activeRoot != null &&
+            currentDir != null && currentDir?.absolutePath != activeRoot.dir.absolutePath
+    ) {
+        goUpDirectory()
+    }
 
     Box(Modifier.fillMaxSize().background(C.Bg)) {
         Column(Modifier.fillMaxSize()) {

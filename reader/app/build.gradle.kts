@@ -33,8 +33,8 @@ android {
         applicationId = "com.qingye.reader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.0.9"
+        versionCode = 11
+        versionName = "1.0.10"
         vectorDrawables { useSupportLibrary = true }
         // 内置离线语音只带 arm64：sherpa-onnx 的 so 合计 25MB，4 个 ABI 全带会翻三倍。
         // 32 位设备会装不上，这在本项目的目标机型上可以接受。
@@ -117,6 +117,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("net.sf.kxml:kxml2:2.3.0")
 
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test:runner:1.5.2")

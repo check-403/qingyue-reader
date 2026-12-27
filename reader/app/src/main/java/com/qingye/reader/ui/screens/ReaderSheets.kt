@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.qingye.reader.data.Book
+import com.qingye.reader.data.BookTextSource
 import com.qingye.reader.data.Bookmark
 import com.qingye.reader.data.Chapter
 import com.qingye.reader.data.Highlight
@@ -84,7 +85,9 @@ import com.qingye.reader.reader.SearchHit
 import com.qingye.reader.ui.C
 import com.qingye.reader.ui.Divider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -92,6 +95,42 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class TocTab(val label: String) { CHAPTERS("目录"), NOTES("笔记"), BOOKMARKS("书签") }
+
+private data class SheetColors(
+    val bg: Color,
+    val card: Color,
+    val soft: Color,
+    val line: Color,
+    val ink: Color,
+    val ink2: Color,
+    val ink3: Color,
+    val brand: Color
+)
+
+private fun sheetColors(theme: ReaderTheme): SheetColors =
+    if (theme.isDark) {
+        SheetColors(
+            bg = Color(0xFF121212),
+            card = Color(0xFF1C1C1E),
+            soft = Color(0xFF28282B),
+            line = Color(0xFF2F2F33),
+            ink = Color(0xFFD8D8D8),
+            ink2 = Color(0xFFA0A0A5),
+            ink3 = Color(0xFF707075),
+            brand = Color(theme.accent)
+        )
+    } else {
+        SheetColors(
+            bg = C.Bg,
+            card = C.Card,
+            soft = C.Soft,
+            line = C.Line,
+            ink = C.Ink,
+            ink2 = C.Ink2,
+            ink3 = C.Ink3,
+            brand = C.Brand
+        )
+    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -170,8 +209,12 @@ fun TocSheet(
                         )
                     }
                     val list = if (descending) chapters.asReversed() else chapters
-                    val initial = if (descending) (chapters.size - 1 - currentChapter).coerceAtLeast(0) else currentChapter
+                    val initial = if (descending) (chapters.size - 1 - currentChapter).coerceAtLeast(0) else currentChapter.coerceAtLeast(0)
                     val state = rememberLazyListState(initialFirstVisibleItemIndex = initial)
+                    LaunchedEffect(descending, currentChapter, chapters.size) {
+                        val target = if (descending) (chapters.size - 1 - currentChapter).coerceAtLeast(0) else currentChapter.coerceAtLeast(0)
+                        state.scrollToItem(target)
+                    }
                     LazyColumn(Modifier.fillMaxWidth().weight(1f), state = state, contentPadding = PaddingValues(bottom = 24.dp)) {
                         items(list, key = { it.index }) { c ->
                             val active = c.index == currentChapter
@@ -279,6 +322,7 @@ fun TocSheet(
 fun SelectionToolbar(
     anchor: android.graphics.RectF,
     containerWidthPx: Float,
+    containerHeightPx: Float,
     showColors: Boolean,
     onHighlight: () -> Unit,
     onNote: () -> Unit,
@@ -296,7 +340,8 @@ fun SelectionToolbar(
     val x = (anchor.centerX() - toolbarW / 2f).coerceIn(margin, (containerWidthPx - toolbarW - margin).coerceAtLeast(margin))
     val above = anchor.top > toolbarH + margin * 2
     val rawY = if (above) anchor.top - toolbarH - margin else anchor.bottom + margin
-    val y = rawY.coerceIn(margin, 2000f)
+    val maxY = (containerHeightPx - toolbarH - margin).coerceAtLeast(margin)
+    val y = rawY.coerceIn(margin, maxY)
     Surface(
         modifier = Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.width(widthDp),
         shape = RoundedCornerShape(13.dp),
@@ -376,49 +421,56 @@ fun AutoReadingChip(onStop: () -> Unit, modifier: Modifier = Modifier) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderSearchDialog(
-    text: String,
+    source: BookTextSource,
     chapters: List<Chapter>,
     onDismiss: () -> Unit,
-    onPick: (SearchHit, List<SearchHit>) -> Unit
+    onPick: (SearchHit, List<SearchHit>) -> Unit,
+    theme: ReaderTheme = Themes.paper
 ) {
+    val sc = sheetColors(theme)
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
+    var truncated by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    LaunchedEffect(query) {
+    LaunchedEffect(query, source, chapters) {
         val q = query.trim()
         if (q.isEmpty()) {
-            results = emptyList(); searching = false; return@LaunchedEffect
+            results = emptyList(); truncated = false; searching = false; return@LaunchedEffect
         }
         searching = true
         delay(260)
-        results = withContext(Dispatchers.IO) { searchBook(text, chapters, q) }
+        val res = withContext(Dispatchers.IO) { searchBook(source, chapters, q) }
+        results = res.hits
+        truncated = res.truncated
         searching = false
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = C.Bg) {
+        Surface(Modifier.fillMaxSize(), color = sc.bg) {
             Column(Modifier.fillMaxSize()) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 10.dp, end = 14.dp, top = 12.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "关闭", tint = C.Ink) }
+                    IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "关闭", tint = sc.ink) }
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
                         modifier = Modifier.weight(1f).focusRequester(focus),
-                        placeholder = { Text("全文搜索", color = C.Ink3, fontSize = 14.sp) },
+                        placeholder = { Text("全文搜索", color = sc.ink3, fontSize = 14.sp) },
                         singleLine = true,
-                        leadingIcon = { Icon(Icons.Outlined.Search, null, tint = C.Ink3, modifier = Modifier.size(18.dp)) },
+                        leadingIcon = { Icon(Icons.Outlined.Search, null, tint = sc.ink3, modifier = Modifier.size(18.dp)) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         shape = RoundedCornerShape(50),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = C.Brand,
-                            unfocusedBorderColor = C.Line,
-                            cursorColor = C.Brand,
-                            focusedContainerColor = C.Card,
-                            unfocusedContainerColor = C.Card
+                            focusedTextColor = sc.ink,
+                            unfocusedTextColor = sc.ink,
+                            focusedBorderColor = sc.brand,
+                            unfocusedBorderColor = sc.line,
+                            cursorColor = sc.brand,
+                            focusedContainerColor = sc.card,
+                            unfocusedContainerColor = sc.card
                         )
                     )
                 }
@@ -427,10 +479,11 @@ fun ReaderSearchDialog(
                         searching -> "搜索中…"
                         query.isBlank() -> "输入关键词，搜索全书内容"
                         results.isEmpty() -> "没有找到相关内容"
+                        truncated -> "共找到 ${results.size}+ 处（仅显示前 ${results.size} 处）"
                         else -> "共找到 ${results.size} 处"
                     },
                     fontSize = 11.sp,
-                    color = C.Ink3,
+                    color = sc.ink3,
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp)
                 )
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
@@ -441,20 +494,20 @@ fun ReaderSearchDialog(
                             Text(
                                 chapters.getOrNull(hit.chapterIndex)?.title ?: "",
                                 fontSize = 10.sp,
-                                color = C.Ink3,
+                                color = sc.ink3,
                                 maxLines = 1
                             )
                             Spacer(Modifier.height(5.dp))
                             Text(
-                                highlightQuery(hit.snippet, query.trim()),
+                                highlightQuery(hit.snippet, query.trim(), sc.brand),
                                 fontSize = 14.sp,
-                                color = C.Ink,
+                                color = sc.ink,
                                 lineHeight = 21.sp,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Divider()
+                        Divider(color = sc.line)
                     }
                 }
             }
@@ -462,18 +515,24 @@ fun ReaderSearchDialog(
     }
 }
 
-private fun searchBook(text: String, chapters: List<Chapter>, query: String): List<SearchHit> {
-    if (query.isBlank() || chapters.isEmpty()) return emptyList()
+private data class SearchResult(val hits: List<SearchHit>, val truncated: Boolean)
+
+private suspend fun searchBook(source: BookTextSource, chapters: List<Chapter>, query: String): SearchResult {
+    if (query.isBlank() || chapters.isEmpty()) return SearchResult(emptyList(), false)
     val q = query.lowercase()
     val out = ArrayList<SearchHit>()
+    var truncated = false
     for (c in chapters) {
-        val start = c.start.coerceIn(0, text.length)
-        val end = c.end.coerceIn(start, text.length)
-        val body = text.substring(start, end)
+        currentCoroutineContext().ensureActive()
+        val body = source.chapterText(c.index)
         val lower = body.lowercase()
         var from = 0
         var count = 0
-        while (count < 10 && out.size < 300) {
+        while (count < 10) {
+            if (out.size >= 300) {
+                truncated = true
+                break
+            }
             val idx = lower.indexOf(q, from)
             if (idx < 0) break
             val s = (idx - 24).coerceAtLeast(0)
@@ -483,12 +542,12 @@ private fun searchBook(text: String, chapters: List<Chapter>, query: String): Li
             from = idx + q.length
             count++
         }
-        if (out.size >= 300) break
+        if (truncated) break
     }
-    return out
+    return SearchResult(out, truncated)
 }
 
-private fun highlightQuery(snippet: String, query: String) = buildAnnotatedString {
+private fun highlightQuery(snippet: String, query: String, brand: Color) = buildAnnotatedString {
     if (query.isEmpty()) { append(snippet); return@buildAnnotatedString }
     val lower = snippet.lowercase()
     val q = query.lowercase()
@@ -497,7 +556,7 @@ private fun highlightQuery(snippet: String, query: String) = buildAnnotatedStrin
         val idx = lower.indexOf(q, i)
         if (idx < 0) { append(snippet.substring(i)); break }
         append(snippet.substring(i, idx))
-        withStyle(SpanStyle(color = C.Brand, fontWeight = FontWeight.SemiBold)) {
+        withStyle(SpanStyle(color = brand, fontWeight = FontWeight.SemiBold)) {
             append(snippet.substring(idx, (idx + query.length).coerceAtMost(snippet.length)))
         }
         i = idx + query.length
@@ -512,14 +571,16 @@ fun ReaderOverflowSheet(
     onBookmark: () -> Unit,
     onSearch: () -> Unit,
     onShare: () -> Unit,
-    onInfo: () -> Unit
+    onInfo: () -> Unit,
+    theme: ReaderTheme = Themes.paper
 ) {
+    val sc = sheetColors(theme)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = C.Card,
+        containerColor = sc.card,
         dragHandle = {
             Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.width(34.dp).height(4.dp).clip(CircleShape).background(C.Line))
+                Box(Modifier.width(34.dp).height(4.dp).clip(CircleShape).background(sc.line))
             }
         }
     ) {
@@ -528,46 +589,47 @@ fun ReaderOverflowSheet(
                 BigSheetAction(
                     icon = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                     label = if (isBookmarked) "已添加书签" else "添加书签",
+                    sc = sc,
                     modifier = Modifier.weight(1f),
                     onClick = onBookmark
                 )
-                BigSheetAction(Icons.Outlined.Search, "全文搜索", Modifier.weight(1f), onSearch)
+                BigSheetAction(Icons.Outlined.Search, "全文搜索", sc, Modifier.weight(1f), onSearch)
             }
-            Divider()
-            SheetRow(Icons.Outlined.Share, "分享这本书", onShare)
-            SheetRow(Icons.Outlined.ChatBubbleOutline, "书籍信息", onInfo)
+            Divider(color = sc.line)
+            SheetRow(Icons.Outlined.Share, "分享这本书", sc, onShare)
+            SheetRow(Icons.Outlined.ChatBubbleOutline, "书籍信息", sc, onInfo)
             Spacer(Modifier.height(6.dp))
             Text(
                 "取消",
                 modifier = Modifier.fillMaxWidth().clickable { onDismiss() }.padding(14.dp),
                 textAlign = TextAlign.Center,
                 fontSize = 13.sp,
-                color = C.Ink3
+                color = sc.ink3
             )
         }
     }
 }
 
 @Composable
-private fun BigSheetAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+private fun BigSheetAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, sc: SheetColors, modifier: Modifier, onClick: () -> Unit) {
     Column(modifier.clickable(onClick = onClick).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(48.dp).clip(CircleShape).background(C.Soft), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = C.Ink, modifier = Modifier.size(21.dp))
+        Box(Modifier.size(48.dp).clip(CircleShape).background(sc.soft), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = sc.ink, modifier = Modifier.size(21.dp))
         }
         Spacer(Modifier.height(7.dp))
-        Text(label, fontSize = 11.sp, color = C.Ink2)
+        Text(label, fontSize = 11.sp, color = sc.ink2)
     }
 }
 
 @Composable
-private fun SheetRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+private fun SheetRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, sc: SheetColors, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = C.Ink2, modifier = Modifier.size(19.dp))
+        Icon(icon, null, tint = sc.ink2, modifier = Modifier.size(19.dp))
         Spacer(Modifier.width(14.dp))
-        Text(label, fontSize = 13.sp, color = C.Ink)
+        Text(label, fontSize = 13.sp, color = sc.ink)
     }
 }
 
@@ -578,14 +640,16 @@ fun HighlightSheet(
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    onCopy: () -> Unit
+    onCopy: () -> Unit,
+    theme: ReaderTheme = Themes.paper
 ) {
+    val sc = sheetColors(theme)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = C.Card,
+        containerColor = sc.card,
         dragHandle = {
             Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.width(34.dp).height(4.dp).clip(CircleShape).background(C.Line))
+                Box(Modifier.width(34.dp).height(4.dp).clip(CircleShape).background(sc.line))
             }
         }
     ) {
@@ -593,34 +657,34 @@ fun HighlightSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(3.dp).height(18.dp).clip(RoundedCornerShape(2.dp)).background(Color(Themes.highlightColors.getOrElse(highlight.color) { Themes.highlightColors[0] })))
                 Spacer(Modifier.width(9.dp))
-                Text(if (highlight.hasNote) "想法" else "划线", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = C.Ink)
+                Text(if (highlight.hasNote) "想法" else "划线", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = sc.ink)
                 Spacer(Modifier.weight(1f))
-                Text(formatDate(highlight.createdAt), fontSize = 10.sp, color = C.Ink3)
+                Text(formatDate(highlight.createdAt), fontSize = 10.sp, color = sc.ink3)
             }
             Spacer(Modifier.height(14.dp))
-            Surface(color = C.Soft, shape = RoundedCornerShape(10.dp)) {
+            Surface(color = sc.soft, shape = RoundedCornerShape(10.dp)) {
                 Text(
                     highlight.snippet,
                     modifier = Modifier.padding(14.dp),
                     fontSize = 14.sp,
                     lineHeight = 22.sp,
-                    color = C.Ink,
+                    color = sc.ink,
                     maxLines = 5,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             if (highlight.hasNote) {
                 Spacer(Modifier.height(12.dp))
-                Text("想法", fontSize = 10.sp, color = C.Ink3)
+                Text("想法", fontSize = 10.sp, color = sc.ink3)
                 Spacer(Modifier.height(4.dp))
-                Text(highlight.note, fontSize = 14.sp, lineHeight = 22.sp, color = C.Ink)
+                Text(highlight.note, fontSize = 14.sp, lineHeight = 22.sp, color = sc.ink)
             }
             Spacer(Modifier.height(8.dp))
-            Text(highlight.chapterTitle, fontSize = 10.sp, color = C.Ink3)
+            Text(highlight.chapterTitle, fontSize = 10.sp, color = sc.ink3)
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallButton("编辑想法", C.Brand, onEdit)
-                SmallButton("复制", C.Ink2, onCopy)
+                SmallButton("编辑想法", sc.brand, onEdit)
+                SmallButton("复制", sc.ink2, onCopy)
                 SmallButton("删除划线", C.Danger, onDelete)
             }
         }
@@ -648,20 +712,22 @@ fun NoteDialog(
     onColor: (Int) -> Unit,
     onDismiss: () -> Unit,
     onSave: () -> Unit,
-    onDelete: (() -> Unit)?
+    onDelete: (() -> Unit)?,
+    theme: ReaderTheme = Themes.paper
 ) {
+    val sc = sheetColors(theme)
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(18.dp), color = C.Card, modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = RoundedCornerShape(18.dp), color = sc.card, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp)) {
-                Text(if (editing) "编辑想法" else "添加想法", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = C.Ink)
+                Text(if (editing) "编辑想法" else "添加想法", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = sc.ink)
                 Spacer(Modifier.height(12.dp))
-                Surface(color = C.Soft, shape = RoundedCornerShape(9.dp)) {
+                Surface(color = sc.soft, shape = RoundedCornerShape(9.dp)) {
                     Text(
                         quote,
                         modifier = Modifier.padding(11.dp),
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
-                        color = C.Ink2,
+                        color = sc.ink2,
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -671,21 +737,23 @@ fun NoteDialog(
                     value = value,
                     onValueChange = onValueChange,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
-                    placeholder = { Text("写点什么…", color = C.Ink3, fontSize = 13.sp) },
+                    placeholder = { Text("写点什么…", color = sc.ink3, fontSize = 13.sp) },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = C.Brand,
-                        unfocusedBorderColor = C.Line,
-                        cursorColor = C.Brand
+                        focusedTextColor = sc.ink,
+                        unfocusedTextColor = sc.ink,
+                        focusedBorderColor = sc.brand,
+                        unfocusedBorderColor = sc.line,
+                        cursorColor = sc.brand
                     )
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("颜色", fontSize = 11.sp, color = C.Ink3)
+                    Text("颜色", fontSize = 11.sp, color = sc.ink3)
                     Spacer(Modifier.width(8.dp))
                     Themes.highlightColors.forEachIndexed { i, c ->
                         Box(
                             Modifier.size(23.dp).clip(CircleShape).background(Color(c))
-                                .border(if (i == color) 2.dp else 1.dp, if (i == color) C.Brand else C.Line, CircleShape)
+                                .border(if (i == color) 2.dp else 1.dp, if (i == color) sc.brand else sc.line, CircleShape)
                                 .clickable { onColor(i) }
                         )
                         Spacer(Modifier.width(8.dp))
@@ -697,8 +765,8 @@ fun NoteDialog(
                         Text("删除", fontSize = 12.sp, color = C.Danger, modifier = Modifier.clickable { onDelete() }.padding(8.dp))
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) { Text("取消", color = C.Ink2) }
-                    TextButton(onClick = onSave, enabled = value.isNotBlank() || editing) { Text("保存", color = C.Brand) }
+                    TextButton(onClick = onDismiss) { Text("取消", color = sc.ink2) }
+                    TextButton(onClick = onSave, enabled = value.isNotBlank() || editing) { Text("保存", color = sc.brand) }
                 }
             }
         }
@@ -706,25 +774,26 @@ fun NoteDialog(
 }
 
 @Composable
-fun BookInfoDialog(book: Book, percent: Float, chapterTitle: String, onDismiss: () -> Unit) {
+fun BookInfoDialog(book: Book, percent: Float, chapterTitle: String, onDismiss: () -> Unit, theme: ReaderTheme = Themes.paper) {
+    val sc = sheetColors(theme)
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = C.Card,
-        title = { Text(book.title, color = C.Ink) },
+        containerColor = sc.card,
+        title = { Text(book.title, color = sc.ink) },
         text = {
             Column {
-                Text("${book.author} · ${book.format}", fontSize = 12.sp, color = C.Ink2)
+                Text("${book.author} · ${book.format}", fontSize = 12.sp, color = sc.ink2)
                 Spacer(Modifier.height(10.dp))
-                Text("${book.chapterCount} 章 · ${"%,d".format(book.charCount)} 字 · ${formatSize(book.sizeBytes)}", fontSize = 12.sp, color = C.Ink3)
+                Text("${book.chapterCount} 章 · ${"%,d".format(book.charCount)} 字 · ${formatSize(book.sizeBytes)}", fontSize = 12.sp, color = sc.ink3)
                 Spacer(Modifier.height(6.dp))
-                Text("当前：$chapterTitle", fontSize = 12.sp, color = C.Ink2)
+                Text("当前：$chapterTitle", fontSize = 12.sp, color = sc.ink2)
                 Spacer(Modifier.height(6.dp))
-                Text("进度：${"%.2f".format(percent * 100)}%", fontSize = 12.sp, color = C.Ink2)
+                Text("进度：${"%.2f".format(percent * 100)}%", fontSize = 12.sp, color = sc.ink2)
                 Spacer(Modifier.height(6.dp))
-                Text("累计阅读：${formatDuration(book.readingSeconds)}", fontSize = 12.sp, color = C.Ink3)
+                Text("累计阅读：${formatDuration(book.readingSeconds)}", fontSize = 12.sp, color = sc.ink3)
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭", color = C.Brand) } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭", color = sc.brand) } }
     )
 }
 

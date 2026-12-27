@@ -108,6 +108,7 @@ class ChapterLayout(
             val indent = if (settings.indent) bodySize * 2f else 0f
 
             val bodyPaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+                this.density = density
                 textSize = bodySize
                 color = theme.text
                 typeface = if (settings.fontFamily == "serif") {
@@ -144,11 +145,11 @@ class ChapterLayout(
                 // 章节首页顶部留白：否则标题会紧贴页眉，与 iReader 的版面差很多
                 val leadStart = sb.length
                 sb.append("\n")
-                sb.setSpan(AbsoluteSizeSpan(bodySize.toInt(), true), leadStart, leadStart + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(AbsoluteSizeSpan(bodySize.toInt(), false), leadStart, leadStart + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 val titleStart = sb.length
                 sb.append(titleText)
                 val titleEnd = sb.length
-                sb.setSpan(AbsoluteSizeSpan(titleSize.toInt(), true), titleStart, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(AbsoluteSizeSpan(titleSize.toInt(), false), titleStart, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 sb.setSpan(StyleSpan(Typeface.BOLD), titleStart, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 sb.setSpan(LeadingMarginSpan.Standard(titleIndent.toInt(), 0), titleStart, titleEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 sb.append("\n")
@@ -211,6 +212,7 @@ class ChapterLayout(
                 .setIncludePad(false)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
                 .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+                .setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
             val layout = builder.build()
 
             // 先构造好映射，再用它把 layout 行范围换算回正文偏移
